@@ -16,7 +16,7 @@ models it, defines metrics in a semantic layer and serves them to AI clients ove
 v0 is being built in checkpoints. Paths and commands for later checkpoints don't exist yet.
 
 - [x] 1. Conventions + Postgres
-- [ ] 2. Tenants + dummy ingestion (dlt)
+- [x] 2. Tenants + dummy ingestion (dlt)
 - [ ] 3. dbt models
 - [ ] 4. Dagster
 - [ ] 5. Cube
@@ -46,8 +46,11 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Start the stack | `just up` |
 | Service status / logs | `just ps` / `just logs [service]` |
 | Open psql | `just psql [database]` |
+| Validate and list tenants | `just tenants` |
+| Load one tenant's sources (or all) | `just ingest demo_alpha` / `just ingest all` |
 | Run the pipeline for all tenants | `just pipeline` |
 | Unit tests | `just test` |
+| Re-lock Python dependencies | `just lock` |
 | dbt build + tests for one tenant | `just dbt demo_alpha` |
 | Whole-stack test | `just smoke` |
 | Stop / stop and wipe volumes | `just down` / `just nuke` |
@@ -60,6 +63,8 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - **Tenants:** id matches `^[a-z][a-z0-9_]{1,30}$`. Schemas: `<tenant>_raw`,
   `<tenant>_staging`, `<tenant>_intermediate`, `<tenant>_marts`. Never hard-code
   a tenant; it comes from config or the Dagster partition.
+- **Raw tables:** `<tenant>_raw.<source>_<table>`, loaded by dlt with `merge` on a primary
+  key so reruns never duplicate rows. Declare column types in the source.
 - **dbt layers:**
   - staging: one model per source table; rename and cast only. `stg_<source>__<table>`.
   - intermediate: joins and business logic. `int_<entity>_<verb>`.
@@ -73,6 +78,8 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - **Secrets:** only in `.env` (git-ignored). `.env.example` lists every variable with
   a safe dev value. Tenant configs name env vars, never hold values. Don't log secrets.
 - **Dependencies:** Python via uv with a committed `uv.lock`; images pinned to a tag.
+  Edit `pipelines/pyproject.toml`, then `just lock`; never hand-edit `uv.lock`.
+- **Telemetry:** off for every tool (dlt, and later Dagster and Cube).
 - **Decisions:** stack or architecture changes need an ADR in `docs/adr/` (next number,
   from `0000-template.md`). Supersede old ADRs; don't rewrite them.
 

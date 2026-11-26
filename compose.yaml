@@ -28,5 +28,51 @@ services:
       retries: 20
       start_period: 10s
 
+  # Runs one-off pipeline commands (`just ingest`, `just tenants`). In the "jobs" profile,
+  # so `docker compose up` doesn't start it.
+  pipelines:
+    image: plumber-pipelines:dev
+    build:
+      context: .
+      dockerfile: pipelines/Dockerfile
+      target: runtime
+    profiles: ["jobs"]
+    environment:
+      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
+      WAREHOUSE_HOST: postgres
+      WAREHOUSE_PORT: "5432"
+      WAREHOUSE_DB: warehouse
+      WAREHOUSE_USER: plumber
+      WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+    volumes:
+      - ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Unit tests (`just test`). No database: dlt loads go to DuckDB.
+  pipelines-test:
+    image: plumber-pipelines:test
+    build:
+      context: .
+      dockerfile: pipelines/Dockerfile
+      target: test
+    profiles: ["test"]
+    environment:
+      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
+    volumes:
+      - ./tenants:/opt/plumber/tenants:ro
+
+  # Re-locks Python dependencies (`just lock`). Writes pipelines/uv.lock.
+  uv-lock:
+    image: ghcr.io/astral-sh/uv:0.13.10-python3.12-trixie-slim
+    profiles: ["tools"]
+    working_dir: /work
+    environment:
+      UV_PYTHON_DOWNLOADS: never
+    volumes:
+      - ./pipelines:/work
+    command: ["uv", "lock"]
+
 volumes:
   pgdata:

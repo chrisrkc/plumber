@@ -1,0 +1,11 @@
+# Demo tenant. All data is generated and fictional.
+id: demo_beta
+name: Demo Beta (fictional)
+timezone: Europe/Dublin
+currency: EUR
+sources:
+  dummy:
+    seed: 2
+    customers: 35
+    start_date: 2025-01-01
+    end_date: 2026-10-31

@@ -3,7 +3,8 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0 under construction. Today the stack is Postgres only.
+> **Status:** v0 under construction. Today: Postgres, plus dlt loading fake data for two
+> demo tenants.
 > See the build status in [AGENTS.md](AGENTS.md) and the design in
 > [docs/architecture.md](docs/architecture.md).
 
@@ -34,6 +35,16 @@ just psql
 
 In psql, `\l` lists the `warehouse` and `dagster` databases; `\q` quits.
 
+Load the demo tenants' fake data and run the unit tests:
+
+```powershell
+just ingest all
+just test
+```
+
+`just ingest` prints rows loaded and totals per table; running it again leaves the totals
+unchanged. Tenant configs are in [tenants/](tenants/).
+
 ## Commands
 
 | Task | just | Raw command |
@@ -42,6 +53,10 @@ In psql, `\l` lists the `warehouse` and `dagster` databases; `\q` quits.
 | Status | `just ps` | `docker compose ps` |
 | Logs | `just logs [service]` | `docker compose logs -f --tail 100 [service]` |
 | psql | `just psql [db]` | `docker compose exec postgres psql -U postgres -d warehouse` |
+| Validate tenants | `just tenants` | `docker compose run --rm --build pipelines plumber tenants` |
+| Load data | `just ingest <tenant\|all>` | `docker compose run --rm --build pipelines plumber ingest all` |
+| Unit tests | `just test` | `docker compose run --rm --build pipelines-test` |
+| Re-lock Python deps | `just lock` | `docker compose run --rm uv-lock` |
 | Stop | `just down` | `docker compose down` |
 | Stop and delete all data | `just nuke` | `docker compose down -v --remove-orphans` |
 

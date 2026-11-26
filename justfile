@@ -32,6 +32,22 @@ logs service="":
 psql db="warehouse":
     docker compose exec postgres psql -U postgres -d {{ db }}
 
+# Validate and list tenant configs
+tenants: env
+    docker compose run --rm --build pipelines plumber tenants
+
+# Load a tenant's sources into <tenant>_raw (or: just ingest all)
+ingest tenant: env
+    docker compose run --rm --build pipelines plumber ingest {{ tenant }}
+
+# Run unit tests (no database needed)
+test: env
+    docker compose run --rm --build pipelines-test
+
+# Re-lock Python dependencies after editing pipelines/pyproject.toml
+lock: env
+    docker compose run --rm uv-lock
+
 # Create .env from .env.example if it doesn't exist yet
 [windows]
 env:

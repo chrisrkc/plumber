@@ -1,0 +1,32 @@
+[project]
+name = "plumber-pipelines"
+version = "0.0.0"
+description = "Plumber ingestion and orchestration: dlt sources, tenant config, Dagster definitions."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "dlt[postgres]>=1.32,<2",
+    "pydantic>=2.14,<3",
+    "pyyaml>=6.0,<7",
+]
+
+[project.scripts]
+plumber = "plumber.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9,<10",
+    "dlt[duckdb]>=1.32,<2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plumber"]
+
+[tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"
+testpaths = ["tests"]

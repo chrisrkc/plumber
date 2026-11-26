@@ -1,0 +1,17 @@
+# Build context is the repo root. Keep secrets and junk out of it.
+.env
+.env.*
+!.env.example
+.git
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/.pytest_cache
+**/*.duckdb
+**/*.duckdb.wal
+transform/target
+transform/dbt_packages
+transform/logs
+node_modules
+docs
+tenants

@@ -29,7 +29,7 @@ Dagster's own metadata lives in the separate `dagster` database.
 | Layer | Tool | Lives in | Service(s) | Host port | ADR |
 |---|---|---|---|---|---|
 | Storage | Postgres 18 | `infra/postgres/` | `postgres` | 5432 | [0004](adr/0004-storage-postgres.md) |
-| Ingestion | dlt | `pipelines/` | runs inside Dagster | — | planned |
+| Ingestion | dlt | `pipelines/` | `pipelines` (one-off runs; inside Dagster from CP4) | — | [0006](adr/0006-ingestion-dlt.md) |
 | Orchestration | Dagster | `pipelines/` | webserver, daemon, code location | 3000 | planned |
 | Modelling | dbt-core | `transform/` | runs inside Dagster | — | planned |
 | Semantic layer | Cube | `semantic/` | `cube` | 4000 | planned |
