@@ -1,0 +1,22 @@
+sources:
+  - name: dummy
+    description: Fake trades-business data loaded by dlt (pipelines/src/plumber/sources/dummy.py).
+    # Property files can't call project macros; the tenant is validated by
+    # generate_schema_name, which runs for every model at parse time.
+    schema: "{{ var('tenant') }}_raw"
+    tables:
+      - name: customers
+        identifier: dummy_customers
+        columns:
+          - name: customer_id
+            data_tests: [unique, not_null]
+      - name: jobs
+        identifier: dummy_jobs
+        columns:
+          - name: job_id
+            data_tests: [unique, not_null]
+      - name: invoices
+        identifier: dummy_invoices
+        columns:
+          - name: invoice_id
+            data_tests: [unique, not_null]

@@ -17,7 +17,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 
 - [x] 1. Conventions + Postgres
 - [x] 2. Tenants + dummy ingestion (dlt)
-- [ ] 3. dbt models
+- [x] 3. dbt models
 - [ ] 4. Dagster
 - [ ] 5. Cube
 - [ ] 6. MCP server
@@ -51,7 +51,8 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Run the pipeline for all tenants | `just pipeline` |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
-| dbt build + tests for one tenant | `just dbt demo_alpha` |
+| dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
+| Any dbt command for a tenant | `just dbt demo_alpha test --select marts` |
 | Whole-stack test | `just smoke` |
 | Stop / stop and wipe volumes | `just down` / `just nuke` |
 
@@ -69,6 +70,8 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   - staging: one model per source table; rename and cast only. `stg_<source>__<table>`.
   - intermediate: joins and business logic. `int_<entity>_<verb>`.
   - marts: what Cube reads. `fct_` / `dim_`. Every model has tests on its keys.
+  - Run dbt through `plumber dbt <tenant>` / `just dbt`, which sets the tenant var.
+    Never hard-code a schema; `generate_schema_name` builds `<tenant>_<layer>`.
 - **The semantic layer is the only way out.** The MCP server calls Cube's API, never
   Postgres, and never accepts SQL. New metrics go in `semantic/`, not in MCP code.
 - **Tenant isolation:** MCP gets its tenant from server config or auth, never from a

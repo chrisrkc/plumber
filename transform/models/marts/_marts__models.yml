@@ -1,0 +1,36 @@
+models:
+  - name: fct_invoices
+    description: >
+      One row per invoice, EUR. Read by the semantic layer (Cube) as cube_reader.
+      net_amount excludes VAT; gross_amount = net_amount + vat_amount.
+    columns:
+      - name: invoice_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: issued_date
+        data_tests: [not_null]
+      - name: invoice_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [sent, paid, overdue]
+      - name: net_amount
+        data_tests: [not_null]
+      - name: vat_amount
+        data_tests: [not_null]
+      - name: gross_amount
+        data_tests: [not_null]
+
+  - name: dim_customers
+    description: One row per customer, with lifetime invoicing totals. EUR.
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: segment
+        data_tests: [not_null]

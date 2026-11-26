@@ -40,6 +40,10 @@ tenants: env
 ingest tenant: env
     docker compose run --rm --build pipelines plumber ingest {{ tenant }}
 
+# Run dbt for a tenant, default `build` (e.g. just dbt demo_alpha test --select marts)
+dbt tenant *args: env
+    docker compose run --rm --build pipelines plumber dbt {{ tenant }} {{ args }}
+
 # Run unit tests (no database needed)
 test: env
     docker compose run --rm --build pipelines-test

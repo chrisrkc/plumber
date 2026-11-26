@@ -7,6 +7,8 @@ license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "dlt[postgres]>=1.32,<2",
+    "dbt-core>=1.12,<1.13",
+    "dbt-postgres>=1.11,<1.12",
     "pydantic>=2.14,<3",
     "pyyaml>=6.0,<7",
 ]

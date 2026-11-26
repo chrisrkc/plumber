@@ -1,0 +1,28 @@
+models:
+  - name: int_invoices_joined_to_jobs
+    description: One row per invoice, with job and customer attributes and payment timing.
+    columns:
+      - name: invoice_id
+        data_tests: [unique, not_null]
+      - name: days_to_pay
+        description: Days from issue to payment; null while unpaid.
+
+unit_tests:
+  - name: int_invoices_joined_to_jobs__payment_timing_and_attributes
+    description: Paid invoices get days_to_pay; unpaid ones get null. Job and customer attributes carry through.
+    model: int_invoices_joined_to_jobs
+    given:
+      - input: ref('stg_dummy__invoices')
+        rows:
+          - {invoice_id: 1, invoice_number: INV-1, job_id: 10, issued_date: "2026-01-01", due_date: "2026-01-31", paid_date: "2026-01-15", invoice_status: paid, net_amount: 100.00, vat_rate: 0.135, vat_amount: 13.50, gross_amount: 113.50}
+          - {invoice_id: 2, invoice_number: INV-2, job_id: 10, issued_date: "2026-02-01", due_date: "2026-03-03", paid_date: null, invoice_status: overdue, net_amount: 50.00, vat_rate: 0.135, vat_amount: 6.75, gross_amount: 56.75}
+      - input: ref('stg_dummy__jobs')
+        rows:
+          - {job_id: 10, customer_id: 7, job_type: rewire, job_status: completed}
+      - input: ref('stg_dummy__customers')
+        rows:
+          - {customer_id: 7, segment: commercial, county: Cork}
+    expect:
+      rows:
+        - {invoice_id: 1, customer_id: 7, job_type: rewire, customer_segment: commercial, customer_county: Cork, is_paid: true, days_to_pay: 14}
+        - {invoice_id: 2, customer_id: 7, job_type: rewire, customer_segment: commercial, customer_county: Cork, is_paid: false, days_to_pay: null}

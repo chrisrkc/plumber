@@ -1,0 +1,49 @@
+models:
+  - name: stg_dummy__customers
+    description: One row per customer. Renamed and cast from the raw table, nothing else.
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: segment
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [residential, commercial]
+
+  - name: stg_dummy__jobs
+    description: One row per job.
+    columns:
+      - name: job_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_dummy__customers')
+                field: customer_id
+      - name: job_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [quoted, scheduled, completed, cancelled]
+
+  - name: stg_dummy__invoices
+    description: One row per invoice. Amounts are EUR, net of VAT unless named gross.
+    columns:
+      - name: invoice_id
+        data_tests: [unique, not_null]
+      - name: job_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_dummy__jobs')
+                field: job_id
+      - name: invoice_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [sent, paid, overdue]
+      - name: net_amount
+        data_tests: [not_null]

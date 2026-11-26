@@ -44,6 +44,8 @@ services:
       WAREHOUSE_DB: warehouse
       WAREHOUSE_USER: plumber
       WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+      # Same password for dbt; the DBT_ENV_SECRET_ prefix keeps it out of dbt's logs.
+      DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
     volumes:
       - ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants:ro
     depends_on:

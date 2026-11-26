@@ -1,0 +1,36 @@
+# Plumber dbt project. Runs once per tenant:
+#   dbt build --vars '{tenant: demo_alpha}'     (or: just dbt demo_alpha)
+# Schemas are <tenant>_<layer>; see macros/generate_schema_name.sql.
+name: plumber
+version: "0.0.0"
+profile: plumber
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+clean-targets: ["target"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  plumber:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table
+      # The semantic layer reads marts only, as a read-only role.
+      +grants:
+        select: ["cube_reader"]
+
+data_tests:
+  plumber:
+    +schema: audit
+
+on-run-end:
+  - "{{ grant_schema_usage(schemas, '_marts', 'cube_reader') }}"

@@ -10,8 +10,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
+    DBT_PROJECT_DIR=/opt/plumber/transform \
+    DBT_PROFILES_DIR=/opt/plumber/transform \
     # No usage telemetry from any tool.
-    RUNTIME__DLTHUB_TELEMETRY=false
+    RUNTIME__DLTHUB_TELEMETRY=false \
+    DBT_SEND_ANONYMOUS_USAGE_STATS=false
 RUN useradd --create-home --uid 1000 plumber
 WORKDIR /opt/plumber/pipelines
 
@@ -23,6 +26,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY pipelines/src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
+# dbt project. Owned by the runtime user: dbt writes target/ and logs/ next to it.
+COPY --chown=plumber:plumber transform /opt/plumber/transform
 USER plumber
 CMD ["plumber", "--help"]
 
