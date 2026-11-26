@@ -36,6 +36,14 @@ psql db="warehouse":
 pipeline tenant="all":
     docker compose exec dagster-code plumber pipeline {{ tenant }}
 
+# Show a tenant's invoiced revenue by period (month, quarter...) through Cube's REST API
+metric tenant granularity="month":
+    docker compose exec cube node tools/query.js {{ tenant }} {{ granularity }}
+
+# Print a 60-minute Cube API token for a tenant
+cube-token tenant:
+    docker compose exec cube node tools/token.js {{ tenant }}
+
 # Validate and list tenant configs
 tenants: env
     docker compose run --rm --build pipelines plumber tenants
@@ -56,12 +64,14 @@ test: env
 lock: env
     docker compose run --rm uv-lock
 
-# Create .env from .env.example if it doesn't exist yet
+# Create .env from .env.example, or add variables that .env.example has and .env lacks
 [windows]
 env:
-    if (-not (Test-Path .env)) { Copy-Item .env.example .env; Write-Host "Created .env from .env.example" }
+    @if (-not (Test-Path .env)) { Copy-Item .env.example .env; Write-Host "Created .env from .env.example" }
+    @$have = @(Get-Content .env | ForEach-Object { ($_ -split '=', 2)[0].Trim() }); $add = @(Get-Content .env.example | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' -and $have -notcontains ($_ -split '=', 2)[0] }); if ($add.Count -gt 0) { $file = (Resolve-Path .env).Path; $text = [IO.File]::ReadAllText($file); $prefix = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`n" } else { '' }; [IO.File]::AppendAllText($file, $prefix + ($add -join "`n") + "`n"); $add | ForEach-Object { Write-Host "Added to .env from .env.example: $(($_ -split '=', 2)[0])" } }
 
-# Create .env from .env.example if it doesn't exist yet
+# Create .env from .env.example, or add variables that .env.example has and .env lacks
 [unix]
 env:
-    test -f .env || { cp .env.example .env && echo "Created .env from .env.example"; }
+    @test -f .env || { cp .env.example .env && echo "Created .env from .env.example"; }
+    @grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env.example | while IFS= read -r line; do key="${line%%=*}"; grep -q "^${key}=" .env || { [ -z "$(tail -c1 .env)" ] || echo >> .env; echo "$line" >> .env; echo "Added to .env from .env.example: $key"; }; done

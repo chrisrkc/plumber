@@ -1,0 +1,46 @@
+# Invoices for the tenant in the API token. Private: clients use the `finance` view.
+cubes:
+  - name: invoices
+    sql_table: "{COMPILE_CONTEXT.securityContext.tenant}_marts.fct_invoices"
+    public: false
+
+    joins:
+      - name: customers
+        relationship: many_to_one
+        sql: "{CUBE}.customer_id = {customers.customer_id}"
+
+    measures:
+      - name: invoiced_revenue
+        title: Invoiced revenue (net)
+        description: >
+          Total of invoice net amounts (excluding VAT), in EUR, counted on the date each
+          invoice was issued. Includes paid and unpaid invoices.
+        sql: net_amount
+        type: sum
+        format: currency
+        meta:
+          unit: EUR
+
+    dimensions:
+      - name: invoice_id
+        sql: invoice_id
+        type: number
+        primary_key: true
+
+      - name: issued_date
+        title: Issue date
+        description: Date the invoice was issued.
+        sql: issued_date
+        type: time
+
+      - name: status
+        title: Invoice status
+        description: sent, paid or overdue.
+        sql: invoice_status
+        type: string
+
+      - name: job_type
+        title: Job type
+        description: Type of job invoiced, e.g. boiler_service or rewire.
+        sql: job_type
+        type: string

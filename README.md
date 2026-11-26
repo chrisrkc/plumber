@@ -3,8 +3,9 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0 under construction. Today: Postgres, and Dagster running dlt (fake data
-> for two demo tenants) and dbt (tested marts) per tenant.
+> **Status:** v0 under construction. Today: Postgres; Dagster running dlt (fake data for
+> two demo tenants) and dbt (tested marts) per tenant; Cube serving the
+> `invoiced_revenue` metric per tenant.
 > See the build status in [AGENTS.md](AGENTS.md) and the design in
 > [docs/architecture.md](docs/architecture.md).
 
@@ -22,14 +23,18 @@ git clone <repo-url> plumber
 cd plumber
 just up
 just pipeline
+just metric demo_alpha
 ```
 
-- `just up` creates `.env` from `.env.example` on first run, builds images, starts
-  Postgres and Dagster, and waits until every service is healthy. The passwords in
-  `.env.example` are for local development only.
+- `just up` creates `.env` from `.env.example` on first run (and later adds any new
+  variables to it), builds images, starts Postgres, Dagster and Cube, and waits until
+  every service is healthy. The passwords and secrets in `.env.example` are for local
+  development only.
 - `just pipeline` runs the Dagster `pipeline` job for every tenant (load the fake data,
   then build and test the dbt models) and waits for the result. Each run is listed with a
   link to it in the Dagster UI.
+- `just metric demo_alpha` asks the Cube semantic layer for demo_alpha's invoiced revenue
+  by month (try `quarter` as a second argument, or `demo_beta`).
 
 Then open the Dagster UI at http://localhost:3000: **Lineage** shows raw tables flowing
 through staging and intermediate to marts; **Runs** shows each tenant's run, logs and
@@ -48,7 +53,8 @@ just dbt all        # build and test the dbt models
 just test           # Python unit tests (no database needed)
 ```
 
-Tenant configs are in [tenants/](tenants/); the dbt project is in [transform/](transform/).
+Tenant configs are in [tenants/](tenants/), the dbt project in [transform/](transform/),
+and the Cube data model in [semantic/](semantic/).
 
 ## Commands
 
@@ -56,6 +62,8 @@ Tenant configs are in [tenants/](tenants/); the dbt project is in [transform/](t
 |---|---|---|
 | Start | `just up` | `docker compose up -d --build --wait` |
 | Run the pipeline (Dagster) | `just pipeline [tenant]` | `docker compose exec dagster-code plumber pipeline all` |
+| Query the metric (Cube) | `just metric <tenant> [granularity]` | `docker compose exec cube node tools/query.js demo_alpha month` |
+| Cube API token | `just cube-token <tenant>` | `docker compose exec cube node tools/token.js demo_alpha` |
 | Status | `just ps` | `docker compose ps` |
 | Logs | `just logs [service]` | `docker compose logs -f --tail 100 [service]` |
 | psql | `just psql [db]` | `docker compose exec postgres psql -U postgres -d warehouse` |

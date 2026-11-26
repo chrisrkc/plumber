@@ -1,0 +1,17 @@
+# The public face of the semantic layer: what API clients (and the MCP server) can query.
+views:
+  - name: finance
+    description: Invoicing metrics for the tenant's business. Amounts in EUR.
+    cubes:
+      - join_path: invoices
+        includes:
+          - invoiced_revenue
+          - issued_date
+          - status
+          - job_type
+
+      - join_path: invoices.customers
+        prefix: true
+        includes:
+          - segment
+          - county

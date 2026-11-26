@@ -19,7 +19,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 - [x] 2. Tenants + dummy ingestion (dlt)
 - [x] 3. dbt models
 - [x] 4. Dagster
-- [ ] 5. Cube
+- [x] 5. Cube
 - [ ] 6. MCP server
 - [ ] 7. Smoke test + clean-clone proof
 
@@ -50,6 +50,8 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Load one tenant's sources (or all) | `just ingest demo_alpha` / `just ingest all` |
 | Run the pipeline in Dagster for all tenants (or one) | `just pipeline` / `just pipeline demo_alpha` |
 | Dagster UI | http://localhost:3000 |
+| Metric by period, through Cube | `just metric demo_alpha [month\|quarter\|...]` |
+| Cube API token for a tenant | `just cube-token demo_alpha` (REST API on http://localhost:4000) |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
 | dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
@@ -78,6 +80,9 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
     Never hard-code a schema; `generate_schema_name` builds `<tenant>_<layer>`.
 - **The semantic layer is the only way out.** The MCP server calls Cube's API, never
   Postgres, and never accepts SQL. New metrics go in `semantic/`, not in MCP code.
+- **Cube model:** cubes are private (`public: false`) and read `<tenant>_marts` via
+  `COMPILE_CONTEXT.securityContext.tenant`; views in `semantic/model/views/` are the only
+  public surface. Every measure needs a description and its unit.
 - **Tenant isolation:** MCP gets its tenant from server config or auth, never from a
   tool argument. Cube reads the tenant from the JWT security context.
 - **Database roles:** `plumber` writes the warehouse, `dagster` owns Dagster's metadata
@@ -86,7 +91,9 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   a safe dev value. Tenant configs name env vars, never hold values. Don't log secrets.
 - **Dependencies:** Python via uv with a committed `uv.lock`; images pinned to a tag.
   Edit `pipelines/pyproject.toml`, then `just lock`; never hand-edit `uv.lock`.
-- **Telemetry:** off for every tool (dlt, and later Dagster and Cube).
+- **Telemetry:** off for every tool (dlt, dbt, Dagster, Cube).
+- **New `.env` variables:** add them to `.env.example` with a safe dev value; `just up`
+  copies missing ones into existing `.env` files.
 - **Decisions:** stack or architecture changes need an ADR in `docs/adr/` (next number,
   from `0000-template.md`). Supersede old ADRs; don't rewrite them.
 

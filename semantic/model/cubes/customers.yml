@@ -1,0 +1,22 @@
+# Customers for the tenant in the API token. Private: clients use the `finance` view.
+cubes:
+  - name: customers
+    sql_table: "{COMPILE_CONTEXT.securityContext.tenant}_marts.dim_customers"
+    public: false
+
+    dimensions:
+      - name: customer_id
+        sql: customer_id
+        type: number
+        primary_key: true
+
+      - name: segment
+        title: Customer segment
+        description: residential or commercial.
+        sql: segment
+        type: string
+
+      - name: county
+        title: Customer county
+        sql: county
+        type: string
