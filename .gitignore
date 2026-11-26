@@ -1,0 +1,47 @@
+# Secrets: only .env.example is committed.
+.env
+.env.*
+!.env.example
+
+# Tenants: only demo tenants are committed. Real client configs live outside this repo.
+tenants/*
+!tenants/README.md
+!tenants/demo_*.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# dlt
+.dlt/secrets.toml
+*.duckdb
+*.duckdb.wal
+
+# dbt
+transform/target/
+transform/dbt_packages/
+transform/logs/
+logs/
+
+# Dagster
+.dagster_home/
+
+# Node (Cube tooling)
+node_modules/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local agent settings
+.claude/settings.local.json

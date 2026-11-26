@@ -1,0 +1,15 @@
+# LF line endings for every text file, on every OS, whatever core.autocrlf says.
+# Scripts and configs run inside Linux containers; CRLF breaks them.
+* text=auto eol=lf
+
+# Binary files: never touch.
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.ico     binary
+*.pdf     binary
+*.zip     binary
+*.gz      binary
+*.parquet binary
+*.duckdb  binary

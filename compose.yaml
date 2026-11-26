@@ -1,0 +1,32 @@
+# Plumber v0 stack. Start with `just up` (or `docker compose up -d --build --wait`).
+# Every host port is bound to 127.0.0.1. Data lives in named volumes, not bind mounts.
+name: plumber
+
+services:
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing in .env - run `just up` or copy .env.example to .env}
+      # Read by infra/postgres/init/01-init.sql on first start only.
+      PLUMBER_DB_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+      DAGSTER_DB_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in .env}
+      CUBE_DB_PASSWORD: ${CUBE_DB_PASSWORD:?Missing in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18+ images keep data under /var/lib/postgresql/<major>/.
+      - pgdata:/var/lib/postgresql
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP (-h 127.0.0.1) so it stays unhealthy while the init scripts run on the
+      # socket-only bootstrap server; then check the warehouse database exists.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres && psql -h 127.0.0.1 -U postgres -d warehouse -tAc 'select 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  pgdata:
