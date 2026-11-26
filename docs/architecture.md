@@ -33,7 +33,7 @@ Dagster's own metadata lives in the separate `dagster` database.
 | Orchestration | Dagster | `pipelines/` | `dagster-code`, `dagster-webserver`, `dagster-daemon` | 3000 | [0008](adr/0008-orchestration-dagster.md) |
 | Modelling | dbt-core | `transform/` | runs in `dagster-code`; `pipelines` for one-off runs | — | [0007](adr/0007-modelling-dbt.md) |
 | Semantic layer | Cube | `semantic/` | `cube` | 4000 | [0009](adr/0009-semantic-layer-cube.md) |
-| Serving | Python MCP SDK | `serving/` | `mcp` | 8000 | planned |
+| Serving | Python MCP SDK (`mcp` 2.x) | `serving/` | `mcp` | 8000 | [0010](adr/0010-serving-mcp.md) |
 
 All ports bind to `127.0.0.1`. Packaging: [0003](adr/0003-packaging-compose-just-uv.md).
 Tenancy: [0005](adr/0005-multi-tenancy.md).
@@ -41,6 +41,9 @@ Tenancy: [0005](adr/0005-multi-tenancy.md).
 ## Trust boundaries
 
 - Only the MCP server faces AI clients. It holds no database credentials and only calls Cube.
+  It is bound to one tenant (`MCP_TENANT`); its one tool takes no tenant and no SQL. It
+  accepts only `localhost`/`127.0.0.1` Host and Origin headers, and has no client
+  authentication yet (local use only).
 - Cube reads `<tenant>_marts` as `cube_reader` and takes the tenant only from a JWT signed
   with `CUBE_API_SECRET`; a query can't name a tenant. Unknown or invalid tenants get 403.
 - Whoever holds `CUBE_API_SECRET` can query any tenant: only Cube and the MCP server have it.

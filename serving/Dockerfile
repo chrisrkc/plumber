@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# Image: plumber-mcp. Build context is serving/ (see compose.yaml).
+
+FROM python:3.12.16-slim-trixie AS base
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /uvx /bin/
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+RUN useradd --create-home --uid 1000 plumber
+WORKDIR /opt/plumber/serving
+
+FROM base AS runtime
+COPY pyproject.toml uv.lock README.md ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-install-project
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev
+USER plumber
+EXPOSE 8000
+CMD ["plumber-mcp"]
+
+FROM runtime AS test
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked
+COPY tests ./tests
+USER plumber
+CMD ["pytest", "-q"]

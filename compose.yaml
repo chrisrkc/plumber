@@ -150,6 +150,34 @@ services:
       retries: 12
       start_period: 20s
 
+  # --- Serving ---------------------------------------------------------------------------------
+  # MCP server: streamable HTTP at http://localhost:8000/mcp, one tool (get_metric). Bound to
+  # one tenant here; clients can't choose another. Talks only to Cube, never to Postgres.
+  mcp:
+    image: plumber-mcp:dev
+    build:
+      context: ./serving
+      target: runtime
+    restart: unless-stopped
+    environment:
+      PLUMBER_MCP_TENANT: ${MCP_TENANT:-demo_alpha}
+      CUBE_API_URL: http://cube:4000/cubejs-api/v1
+      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in .env - run `just up` to add it from .env.example}
+      # Host headers accepted (DNS-rebinding protection): the published port, and other
+      # containers on this network (the smoke test).
+      MCP_ALLOWED_HOSTS: localhost:*,127.0.0.1:*,mcp:*
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8000}:8000"
+    depends_on:
+      cube:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
   # --- One-off commands --------------------------------------------------------------------
   # `just ingest`, `just dbt`, `just tenants`. In the "jobs" profile, so `docker compose up`
   # doesn't start it.
@@ -177,7 +205,15 @@ services:
     volumes:
       - ./tenants:/opt/plumber/tenants:ro
 
-  # Re-locks Python dependencies (`just lock`). Writes pipelines/uv.lock.
+  # MCP server unit tests (`just test`). No network: Cube is faked.
+  mcp-test:
+    image: plumber-mcp:test
+    build:
+      context: ./serving
+      target: test
+    profiles: ["test"]
+
+  # Re-locks Python dependencies (`just lock`). Writes pipelines/uv.lock and serving/uv.lock.
   uv-lock:
     image: ghcr.io/astral-sh/uv:0.13.10-python3.12-trixie-slim
     profiles: ["tools"]
@@ -185,8 +221,9 @@ services:
     environment:
       UV_PYTHON_DOWNLOADS: never
     volumes:
-      - ./pipelines:/work
-    command: ["uv", "lock"]
+      - ./pipelines:/work/pipelines
+      - ./serving:/work/serving
+    command: ["sh", "-c", "uv lock --directory pipelines && uv lock --directory serving"]
 
 volumes:
   pgdata:

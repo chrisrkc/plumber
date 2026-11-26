@@ -20,7 +20,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 - [x] 3. dbt models
 - [x] 4. Dagster
 - [x] 5. Cube
-- [ ] 6. MCP server
+- [x] 6. MCP server
 - [ ] 7. Smoke test + clean-clone proof
 
 ## Repo map
@@ -31,7 +31,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 | `pipelines/` | Python package `plumber`: dlt sources, Dagster definitions. |
 | `transform/` | dbt project: staging → intermediate → marts. |
 | `semantic/` | Cube config and data model. |
-| `serving/` | MCP server. |
+| `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
 | `scripts/` | Whole-stack smoke test. |
 | `docs/` | `architecture.md` and decision records in `adr/`. |
@@ -52,6 +52,7 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Dagster UI | http://localhost:3000 |
 | Metric by period, through Cube | `just metric demo_alpha [month\|quarter\|...]` |
 | Cube API token for a tenant | `just cube-token demo_alpha` (REST API on http://localhost:4000) |
+| MCP end-to-end check | `just mcp-check` (MCP endpoint: http://localhost:8000/mcp) |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
 | dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
@@ -89,8 +90,12 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   database, `cube_reader` only reads `*_marts`. Don't widen these.
 - **Secrets:** only in `.env` (git-ignored). `.env.example` lists every variable with
   a safe dev value. Tenant configs name env vars, never hold values. Don't log secrets.
-- **Dependencies:** Python via uv with a committed `uv.lock`; images pinned to a tag.
-  Edit `pipelines/pyproject.toml`, then `just lock`; never hand-edit `uv.lock`.
+- **MCP server:** one tenant per server (`MCP_TENANT`); tools never take a tenant or SQL.
+  Validate every name against Cube's catalogue before querying. Built on `mcp` 2.x
+  (`MCPServer`, not the 1.x `FastMCP`).
+- **Dependencies:** Python via uv with a committed `uv.lock` per package (`pipelines/`,
+  `serving/`); images pinned to a tag. Edit a `pyproject.toml`, then `just lock`; never
+  hand-edit `uv.lock`.
 - **Telemetry:** off for every tool (dlt, dbt, Dagster, Cube).
 - **New `.env` variables:** add them to `.env.example` with a safe dev value; `just up`
   copies missing ones into existing `.env` files.

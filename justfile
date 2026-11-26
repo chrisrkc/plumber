@@ -44,6 +44,10 @@ metric tenant granularity="month":
 cube-token tenant:
     docker compose exec cube node tools/token.js {{ tenant }}
 
+# Ask the MCP server for the metric with a real MCP client, end to end
+mcp-check granularity="quarter":
+    docker compose exec mcp plumber-mcp-check --granularity {{ granularity }}
+
 # Validate and list tenant configs
 tenants: env
     docker compose run --rm --build pipelines plumber tenants
@@ -56,11 +60,12 @@ ingest tenant: env
 dbt tenant *args: env
     docker compose run --rm --build pipelines plumber dbt {{ tenant }} {{ args }}
 
-# Run unit tests (no database needed)
+# Run unit tests: pipelines and MCP server (no database or network needed)
 test: env
     docker compose run --rm --build pipelines-test
+    docker compose run --rm --build mcp-test
 
-# Re-lock Python dependencies after editing pipelines/pyproject.toml
+# Re-lock Python dependencies after editing a pyproject.toml
 lock: env
     docker compose run --rm uv-lock
 
