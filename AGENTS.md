@@ -18,7 +18,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 - [x] 1. Conventions + Postgres
 - [x] 2. Tenants + dummy ingestion (dlt)
 - [x] 3. dbt models
-- [ ] 4. Dagster
+- [x] 4. Dagster
 - [ ] 5. Cube
 - [ ] 6. MCP server
 - [ ] 7. Smoke test + clean-clone proof
@@ -48,7 +48,8 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Open psql | `just psql [database]` |
 | Validate and list tenants | `just tenants` |
 | Load one tenant's sources (or all) | `just ingest demo_alpha` / `just ingest all` |
-| Run the pipeline for all tenants | `just pipeline` |
+| Run the pipeline in Dagster for all tenants (or one) | `just pipeline` / `just pipeline demo_alpha` |
+| Dagster UI | http://localhost:3000 |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
 | dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
@@ -64,6 +65,9 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - **Tenants:** id matches `^[a-z][a-z0-9_]{1,30}$`. Schemas: `<tenant>_raw`,
   `<tenant>_staging`, `<tenant>_intermediate`, `<tenant>_marts`. Never hard-code
   a tenant; it comes from config or the Dagster partition.
+- **Orchestration:** every Dagster asset is partitioned by tenant. Assets call the same
+  functions as the CLI (`ingest_tenant`, dbt with the tenant var); don't fork the logic.
+  A new or removed tenant file needs a code location reload.
 - **Raw tables:** `<tenant>_raw.<source>_<table>`, loaded by dlt with `merge` on a primary
   key so reruns never duplicate rows. Declare column types in the source.
 - **dbt layers:**

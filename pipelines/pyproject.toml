@@ -9,6 +9,11 @@ dependencies = [
     "dlt[postgres]>=1.32,<2",
     "dbt-core>=1.12,<1.13",
     "dbt-postgres>=1.11,<1.12",
+    "dagster>=1.13,<1.14",
+    "dagster-webserver>=1.13,<1.14",
+    "dagster-graphql>=1.13,<1.14",
+    "dagster-postgres>=0.29,<0.30",
+    "dagster-dbt>=0.29,<0.30",
     "pydantic>=2.14,<3",
     "pyyaml>=6.0,<7",
 ]
@@ -31,4 +36,8 @@ packages = ["src/plumber"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
+filterwarnings = [
+    # Raised inside a dagster-dbt dependency, not our code.
+    "ignore:sqlglotrs is deprecated:DeprecationWarning",
+]
 testpaths = ["tests"]

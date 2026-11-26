@@ -2,6 +2,28 @@
 # Every host port is bound to 127.0.0.1. Data lives in named volumes, not bind mounts.
 name: plumber
 
+# --- Shared fragments ------------------------------------------------------------------
+x-pipelines-image: &pipelines-image
+  image: plumber-pipelines:dev
+  build:
+    context: .
+    dockerfile: pipelines/Dockerfile
+    target: runtime
+
+# Warehouse access as the plumber role (dlt and dbt). Only services that load or model
+# data get this.
+x-warehouse-env: &warehouse-env
+  PLUMBER_TENANTS_DIR: /opt/plumber/tenants
+  WAREHOUSE_HOST: postgres
+  WAREHOUSE_PORT: "5432"
+  WAREHOUSE_DB: warehouse
+  WAREHOUSE_USER: plumber
+  WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+  # Same password for dbt; the DBT_ENV_SECRET_ prefix keeps it out of dbt's logs.
+  DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+
+x-tenants-volume: &tenants-volume ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants:ro
+
 services:
   postgres:
     image: postgres:18.7
@@ -28,26 +50,80 @@ services:
       retries: 20
       start_period: 10s
 
-  # Runs one-off pipeline commands (`just ingest`, `just tenants`). In the "jobs" profile,
-  # so `docker compose up` doesn't start it.
+  # --- Dagster ---------------------------------------------------------------------------
+  # Code location: serves the definitions over gRPC and executes the runs (dlt, dbt).
+  dagster-code:
+    <<: *pipelines-image
+    restart: unless-stopped
+    command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "4266", "-m", "plumber.definitions"]
+    environment:
+      <<: *warehouse-env
+      DAGSTER_PG_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in .env}
+      # For `plumber pipeline` (just pipeline), which runs in this container.
+      DAGSTER_WEBSERVER_HOST: dagster-webserver
+      DAGSTER_WEBSERVER_PORT: "3000"
+      PLUMBER_DAGSTER_UI_URL: http://localhost:${DAGSTER_PORT:-3000}
+    volumes:
+      - *tenants-volume
+      - dagster_storage:/opt/dagster/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4266"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  # UI and GraphQL API. Queues runs; doesn't execute them.
+  dagster-webserver:
+    <<: *pipelines-image
+    restart: unless-stopped
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/opt/dagster/home/workspace.yaml"]
+    environment:
+      DAGSTER_PG_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in .env}
+    ports:
+      - "127.0.0.1:${DAGSTER_PORT:-3000}:3000"
+    volumes:
+      - dagster_storage:/opt/dagster/storage
+    depends_on:
+      dagster-code:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/server_info', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # Starts queued runs and evaluates schedules.
+  dagster-daemon:
+    <<: *pipelines-image
+    restart: unless-stopped
+    command: ["dagster-daemon", "run", "-w", "/opt/dagster/home/workspace.yaml"]
+    environment:
+      DAGSTER_PG_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in .env}
+    depends_on:
+      dagster-code:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "dagster-daemon", "liveness-check"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 45s
+
+  # --- One-off commands --------------------------------------------------------------------
+  # `just ingest`, `just dbt`, `just tenants`. In the "jobs" profile, so `docker compose up`
+  # doesn't start it.
   pipelines:
-    image: plumber-pipelines:dev
-    build:
-      context: .
-      dockerfile: pipelines/Dockerfile
-      target: runtime
+    <<: *pipelines-image
     profiles: ["jobs"]
     environment:
-      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
-      WAREHOUSE_HOST: postgres
-      WAREHOUSE_PORT: "5432"
-      WAREHOUSE_DB: warehouse
-      WAREHOUSE_USER: plumber
-      WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
-      # Same password for dbt; the DBT_ENV_SECRET_ prefix keeps it out of dbt's logs.
-      DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+      <<: *warehouse-env
     volumes:
-      - ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants:ro
+      - *tenants-volume
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,3 +154,4 @@ services:
 
 volumes:
   pgdata:
+  dagster_storage:

@@ -32,6 +32,10 @@ logs service="":
 psql db="warehouse":
     docker compose exec postgres psql -U postgres -d {{ db }}
 
+# Run the whole pipeline in Dagster for every tenant (or one) and wait. Needs `just up`.
+pipeline tenant="all":
+    docker compose exec dagster-code plumber pipeline {{ tenant }}
+
 # Validate and list tenant configs
 tenants: env
     docker compose run --rm --build pipelines plumber tenants

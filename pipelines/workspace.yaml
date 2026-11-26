@@ -1,0 +1,6 @@
+# Where the webserver and daemon find code: the dagster-code service (compose.yaml).
+load_from:
+  - grpc_server:
+      host: dagster-code
+      port: 4266
+      location_name: plumber

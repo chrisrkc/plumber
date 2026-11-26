@@ -29,9 +29,9 @@ Dagster's own metadata lives in the separate `dagster` database.
 | Layer | Tool | Lives in | Service(s) | Host port | ADR |
 |---|---|---|---|---|---|
 | Storage | Postgres 18 | `infra/postgres/` | `postgres` | 5432 | [0004](adr/0004-storage-postgres.md) |
-| Ingestion | dlt | `pipelines/` | `pipelines` (one-off runs; inside Dagster from CP4) | — | [0006](adr/0006-ingestion-dlt.md) |
-| Orchestration | Dagster | `pipelines/` | webserver, daemon, code location | 3000 | planned |
-| Modelling | dbt-core | `transform/` | `pipelines` (one-off runs; inside Dagster from CP4) | — | [0007](adr/0007-modelling-dbt.md) |
+| Ingestion | dlt | `pipelines/` | runs in `dagster-code`; `pipelines` for one-off runs | — | [0006](adr/0006-ingestion-dlt.md) |
+| Orchestration | Dagster | `pipelines/` | `dagster-code`, `dagster-webserver`, `dagster-daemon` | 3000 | [0008](adr/0008-orchestration-dagster.md) |
+| Modelling | dbt-core | `transform/` | runs in `dagster-code`; `pipelines` for one-off runs | — | [0007](adr/0007-modelling-dbt.md) |
 | Semantic layer | Cube | `semantic/` | `cube` | 4000 | planned |
 | Serving | Python MCP SDK | `serving/` | `mcp` | 8000 | planned |
 
@@ -44,3 +44,5 @@ Tenancy: [0005](adr/0005-multi-tenancy.md).
 - Cube reads `<tenant>_marts` as `cube_reader` and decides the tenant from the JWT.
 - dlt and dbt write as `plumber`. Dagster's metadata is owned by `dagster`, which cannot
   read the warehouse.
+- Only `dagster-code` (and the one-off `pipelines` service) hold warehouse credentials;
+  the Dagster webserver and daemon don't.

@@ -1,4 +1,10 @@
-"""Command line: `plumber tenants`, `plumber ingest <tenant>|all`, `plumber dbt <tenant>|all`."""
+"""Command line for Plumber's pipelines.
+
+  plumber tenants                      validate and list tenant configs
+  plumber ingest <tenant>|all          load sources into <tenant>_raw (dlt)
+  plumber dbt <tenant>|all [args]      run dbt for a tenant (default: build)
+  plumber pipeline <tenant>|all        run the Dagster `pipeline` job and wait
+"""
 
 from __future__ import annotations
 
@@ -50,6 +56,31 @@ def _cmd_dbt(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pipeline(args: argparse.Namespace) -> int:
+    # Imported here: loading Dagster is slow and only this command needs it.
+    from dagster import DagsterRunStatus
+
+    from plumber.orchestrate import run_pipeline, ui_url
+
+    tenant_ids = [t.id for t in _select(args.tenant)]
+    runs = run_pipeline(tenant_ids, args.job, timeout_seconds=args.timeout)
+
+    print()
+    for run in runs:
+        took = f"{run.seconds:.0f}s" if run.seconds else "-"
+        print(f"{run.tenant_id:<20} {run.status.value:<10} {took:>6}  {ui_url(run.run_id)}")
+    failed = [r for r in runs if r.status != DagsterRunStatus.SUCCESS]
+    if failed:
+        unfinished = [r.tenant_id for r in failed if r.seconds == 0]
+        if unfinished:
+            print(f"error: still running after {args.timeout}s: {', '.join(unfinished)}",
+                  file=sys.stderr)
+        print(f"error: {len(failed)} of {len(runs)} run(s) did not succeed", file=sys.stderr)
+        return 1
+    print(f"{len(runs)} run(s) succeeded.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plumber", description="Plumber pipeline commands.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -69,6 +100,14 @@ def main(argv: list[str] | None = None) -> int:
     p_dbt.add_argument("tenant", help="tenant id, or 'all'")
     p_dbt.add_argument("dbt_args", nargs=argparse.REMAINDER, help="dbt command and flags")
     p_dbt.set_defaults(func=_cmd_dbt)
+
+    p_pipeline = sub.add_parser(
+        "pipeline", help="run the Dagster pipeline job for a tenant (or all) and wait"
+    )
+    p_pipeline.add_argument("tenant", help="tenant id, or 'all'")
+    p_pipeline.add_argument("--job", default="pipeline", help="Dagster job name")
+    p_pipeline.add_argument("--timeout", type=float, default=900, help="seconds to wait")
+    p_pipeline.set_defaults(func=_cmd_pipeline)
 
     args = parser.parse_args(argv)
     try:

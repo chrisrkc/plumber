@@ -3,8 +3,8 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0 under construction. Today: Postgres, dlt loading fake data for two demo
-> tenants, and dbt modelling it into tested marts.
+> **Status:** v0 under construction. Today: Postgres, and Dagster running dlt (fake data
+> for two demo tenants) and dbt (tested marts) per tenant.
 > See the build status in [AGENTS.md](AGENTS.md) and the design in
 > [docs/architecture.md](docs/architecture.md).
 
@@ -21,38 +21,41 @@ served to AI clients over MCP.
 git clone <repo-url> plumber
 cd plumber
 just up
+just pipeline
 ```
 
-`just up` creates `.env` from `.env.example` on first run, builds images and waits until
-every service is healthy. The passwords in `.env.example` are for local development only.
+- `just up` creates `.env` from `.env.example` on first run, builds images, starts
+  Postgres and Dagster, and waits until every service is healthy. The passwords in
+  `.env.example` are for local development only.
+- `just pipeline` runs the Dagster `pipeline` job for every tenant (load the fake data,
+  then build and test the dbt models) and waits for the result. Each run is listed with a
+  link to it in the Dagster UI.
 
-Check it:
+Then open the Dagster UI at http://localhost:3000: **Lineage** shows raw tables flowing
+through staging and intermediate to marts; **Runs** shows each tenant's run, logs and
+dbt test results.
+
+To look at the data: `just psql`, then for example
+`select count(*) from demo_alpha_marts.fct_invoices;` (`\q` quits).
+
+## Working on one layer
+
+Each layer can also run on its own, outside Dagster:
 
 ```powershell
-just ps
-just psql
+just ingest all     # load sources into <tenant>_raw (dlt)
+just dbt all        # build and test the dbt models
+just test           # Python unit tests (no database needed)
 ```
 
-In psql, `\l` lists the `warehouse` and `dagster` databases; `\q` quits.
-
-Load the demo tenants' fake data, model it, and run the unit tests:
-
-```powershell
-just ingest all
-just dbt all
-just test
-```
-
-`just ingest` prints rows loaded and totals per table; running it again leaves the totals
-unchanged. `just dbt` builds and tests the models for each tenant into
-`<tenant>_staging`, `<tenant>_intermediate` and `<tenant>_marts`. Tenant configs are in
-[tenants/](tenants/); the dbt project is in [transform/](transform/).
+Tenant configs are in [tenants/](tenants/); the dbt project is in [transform/](transform/).
 
 ## Commands
 
 | Task | just | Raw command |
 |---|---|---|
 | Start | `just up` | `docker compose up -d --build --wait` |
+| Run the pipeline (Dagster) | `just pipeline [tenant]` | `docker compose exec dagster-code plumber pipeline all` |
 | Status | `just ps` | `docker compose ps` |
 | Logs | `just logs [service]` | `docker compose logs -f --tail 100 [service]` |
 | psql | `just psql [db]` | `docker compose exec postgres psql -U postgres -d warehouse` |

@@ -1,0 +1,42 @@
+# Dagster instance config, shared by the webserver, daemon and code location.
+# Copied to $DAGSTER_HOME (/opt/dagster/home) in the image.
+
+# Runs, events and schedules live in the `dagster` database (owned by the dagster role).
+storage:
+  postgres:
+    postgres_db:
+      hostname: postgres
+      port: 5432
+      db_name: dagster
+      username: dagster
+      password:
+        env: DAGSTER_PG_PASSWORD
+
+# Runs are queued by the webserver, started by the daemon, and executed as subprocesses
+# of the code location server (DefaultRunLauncher). No Docker socket needed.
+run_coordinator:
+  module: dagster.core.run_coordinator
+  class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 4
+
+run_launcher:
+  module: dagster.core.launcher
+  class: DefaultRunLauncher
+
+# Step outputs and stdout/stderr logs go on a volume shared by all three services,
+# so the UI can show logs for runs executed in the code location container.
+local_artifact_storage:
+  module: dagster.core.storage.root
+  class: LocalArtifactStorage
+  config:
+    base_dir: /opt/dagster/storage
+
+compute_logs:
+  module: dagster.core.storage.local_compute_log_manager
+  class: LocalComputeLogManager
+  config:
+    base_dir: /opt/dagster/storage/logs
+
+telemetry:
+  enabled: false
