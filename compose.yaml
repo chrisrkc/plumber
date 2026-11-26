@@ -213,7 +213,36 @@ services:
       target: test
     profiles: ["test"]
 
-  # Re-locks Python dependencies (`just lock`). Writes pipelines/uv.lock and serving/uv.lock.
+  # Whole-stack smoke test (`just smoke`): runs the pipeline twice and checks every layer,
+  # from raw tables to the MCP answer. Shares no code with the services it checks.
+  smoke:
+    image: plumber-smoke:dev
+    build:
+      context: ./scripts/smoke
+    profiles: ["test"]
+    environment:
+      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
+      WAREHOUSE_HOST: postgres
+      WAREHOUSE_PORT: "5432"
+      WAREHOUSE_DB: warehouse
+      WAREHOUSE_USER: plumber
+      WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
+      DAGSTER_URL: http://dagster-webserver:3000
+      CUBE_API_URL: http://cube:4000/cubejs-api/v1
+      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in .env}
+      MCP_URL: http://mcp:8000/mcp
+      PLUMBER_MCP_TENANT: ${MCP_TENANT:-demo_alpha}
+    volumes:
+      - *tenants-volume
+    depends_on:
+      dagster-webserver:
+        condition: service_healthy
+      dagster-daemon:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+
+  # Re-locks Python dependencies (`just lock`): pipelines, serving and the smoke test.
   uv-lock:
     image: ghcr.io/astral-sh/uv:0.13.10-python3.12-trixie-slim
     profiles: ["tools"]
@@ -223,7 +252,8 @@ services:
     volumes:
       - ./pipelines:/work/pipelines
       - ./serving:/work/serving
-    command: ["sh", "-c", "uv lock --directory pipelines && uv lock --directory serving"]
+      - ./scripts/smoke:/work/smoke
+    command: ["sh", "-c", "uv lock --directory pipelines && uv lock --directory serving && uv lock --directory smoke"]
 
 volumes:
   pgdata:

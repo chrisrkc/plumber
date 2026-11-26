@@ -13,7 +13,8 @@ models it, defines metrics in a semantic layer and serves them to AI clients ove
 
 ## Build status
 
-v0 is being built in checkpoints. Paths and commands for later checkpoints don't exist yet.
+v0 (the plumbing, dummy data only) is complete: all checkpoints below are built and pass
+`just smoke` from a fresh clone. Real sources start with v0.1.
 
 - [x] 1. Conventions + Postgres
 - [x] 2. Tenants + dummy ingestion (dlt)
@@ -21,7 +22,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 - [x] 4. Dagster
 - [x] 5. Cube
 - [x] 6. MCP server
-- [ ] 7. Smoke test + clean-clone proof
+- [x] 7. Smoke test + clean-clone proof
 
 ## Repo map
 
@@ -33,7 +34,7 @@ v0 is being built in checkpoints. Paths and commands for later checkpoints don't
 | `semantic/` | Cube config and data model. |
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
-| `scripts/` | Whole-stack smoke test. |
+| `scripts/smoke/` | Whole-stack smoke test (own image; shares no code with the services). |
 | `docs/` | `architecture.md` and decision records in `adr/`. |
 
 ## Commands
@@ -53,6 +54,7 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Metric by period, through Cube | `just metric demo_alpha [month\|quarter\|...]` |
 | Cube API token for a tenant | `just cube-token demo_alpha` (REST API on http://localhost:4000) |
 | MCP end-to-end check | `just mcp-check` (MCP endpoint: http://localhost:8000/mcp) |
+| Whole-stack smoke test (needs `just up`) | `just smoke` |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
 | dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
@@ -93,8 +95,8 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - **MCP server:** one tenant per server (`MCP_TENANT`); tools never take a tenant or SQL.
   Validate every name against Cube's catalogue before querying. Built on `mcp` 2.x
   (`MCPServer`, not the 1.x `FastMCP`).
-- **Dependencies:** Python via uv with a committed `uv.lock` per package (`pipelines/`,
-  `serving/`); images pinned to a tag. Edit a `pyproject.toml`, then `just lock`; never
+- **Dependencies:** Python via uv with a committed `uv.lock` per project (`pipelines/`,
+  `serving/`, `scripts/smoke/`); images pinned to a tag. Edit a `pyproject.toml`, then `just lock`; never
   hand-edit `uv.lock`.
 - **Telemetry:** off for every tool (dlt, dbt, Dagster, Cube).
 - **New `.env` variables:** add them to `.env.example` with a safe dev value; `just up`
@@ -108,5 +110,7 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - No client data, names or configs in this repo; it is public.
 - No tool-specific files or folders apart from `CLAUDE.md`.
 - Keep the MCP layer thin and swappable; the spec is still changing.
-- Done means tested: `just dbt <tenant>` and `just smoke` pass after `just nuke && just up`.
+- Done means tested: `just test` and `just smoke` pass, and `just smoke` still passes on a
+  fresh stack (`just nuke`, `just up`, `just pipeline`). Extend the smoke test when you add
+  a layer, a source or a metric.
 - Work in small steps; say what you verified and what you didn't.

@@ -38,6 +38,14 @@ Dagster's own metadata lives in the separate `dagster` database.
 All ports bind to `127.0.0.1`. Packaging: [0003](adr/0003-packaging-compose-just-uv.md).
 Tenancy: [0005](adr/0005-multi-tenancy.md).
 
+## Tests
+
+| Level | Command | What it covers |
+|---|---|---|
+| Unit | `just test` | Tenant config, dlt source (into DuckDB), Dagster definitions, MCP tool against a fake Cube. |
+| Models | `just dbt <tenant>` | dbt data tests, reconciliation to raw, unit test. |
+| Whole stack | `just smoke` | Pipeline twice through Dagster; raw → marts → Cube → MCP all equal an independent SQL sum; tenant isolation; idempotent reruns. |
+
 ## Trust boundaries
 
 - Only the MCP server faces AI clients. It holds no database credentials and only calls Cube.

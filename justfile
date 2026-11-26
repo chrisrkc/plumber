@@ -60,6 +60,10 @@ ingest tenant: env
 dbt tenant *args: env
     docker compose run --rm --build pipelines plumber dbt {{ tenant }} {{ args }}
 
+# Whole-stack smoke test: pipeline twice, then every layer up to the MCP answer. Needs `just up`.
+smoke: env
+    docker compose run --rm --build smoke
+
 # Run unit tests: pipelines and MCP server (no database or network needed)
 test: env
     docker compose run --rm --build pipelines-test

@@ -3,18 +3,19 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0 under construction. Today: Postgres; Dagster running dlt (fake data for
-> two demo tenants) and dbt (tested marts) per tenant; Cube serving the
-> `invoiced_revenue` metric per tenant; an MCP server answering for one tenant.
-> See the build status in [AGENTS.md](AGENTS.md) and the design in
-> [docs/architecture.md](docs/architecture.md).
+> **Status:** v0, the plumbing. Fake data for two demo tenants flows from ingestion (dlt)
+> through Postgres and dbt models to a semantic layer (Cube), orchestrated by Dagster,
+> and an MCP server answers metric questions for one tenant. No real data sources yet.
+> Design: [docs/architecture.md](docs/architecture.md). Decisions: [docs/adr/](docs/adr/).
 
 ## Prerequisites
 
-- Docker Desktop with the WSL2 backend (Windows), or Docker Engine with Compose v2 (Linux)
+- Docker Desktop with the WSL2 backend (Windows), or Docker Engine with Compose v2 (Linux).
+  The running stack uses about 1 GB of memory; images take about 5 GB of disk.
 - git
 - [just](https://github.com/casey/just): `winget install Casey.Just` on Windows.
   winget adds it to PATH for new terminals only; open a new one after installing.
+- Free local ports 3000, 4000, 5432 and 8000 (change them in `.env` if not).
 
 ## Quick start
 
@@ -23,20 +24,18 @@ git clone <repo-url> plumber
 cd plumber
 just up
 just pipeline
-just metric demo_alpha
-just mcp-check
+just smoke
 ```
 
-- `just up` creates `.env` from `.env.example` on first run (and later adds any new
-  variables to it), builds images, starts Postgres, Dagster, Cube and the MCP server, and
-  waits until every service is healthy. The passwords and secrets in `.env.example` are for
-  local development only.
-- `just pipeline` runs the Dagster `pipeline` job for every tenant (load the fake data,
-  then build and test the dbt models) and waits for the result. Each run is listed with a
-  link to it in the Dagster UI.
-- `just metric demo_alpha` asks the Cube semantic layer for demo_alpha's invoiced revenue
-  by month (try `quarter` as a second argument, or `demo_beta`).
-- `just mcp-check` does the same through the MCP server, with a real MCP client.
+1. `just up` creates `.env` from `.env.example` (and on later runs adds any new variables
+   to it), builds the images, starts every service and waits until all are healthy. The
+   first run downloads and builds images and takes a few minutes. The passwords and
+   secrets in `.env.example` are for local development only.
+2. `just pipeline` runs the Dagster `pipeline` job for every tenant: load the fake data,
+   then build and test the dbt models. It waits and prints a link to each run.
+3. `just smoke` checks the whole stack: it runs the pipeline twice and compares every
+   layer, up to the MCP server's answer, with an independent SQL sum over the raw data.
+   It ends with `N passed, 0 failed`.
 
 ## Ask from an AI client
 
@@ -47,15 +46,18 @@ The MCP server is at http://localhost:8000/mcp and answers for one tenant (`MCP_
 claude mcp add --transport http plumber http://localhost:8000/mcp
 ```
 
-Then ask, for example: "What was our invoiced revenue by quarter?" The server has one tool,
-`get_metric`; see [serving/](serving/).
+Then ask, for example: "What was our invoiced revenue by quarter? Which job types brought
+in the most?" The server has one tool, `get_metric`; see [serving/](serving/).
+`just mcp-check` asks the same through a scripted MCP client.
 
-Then open the Dagster UI at http://localhost:3000: **Lineage** shows raw tables flowing
-through staging and intermediate to marts; **Runs** shows each tenant's run, logs and
-dbt test results.
+## Look around
 
-To look at the data: `just psql`, then for example
-`select count(*) from demo_alpha_marts.fct_invoices;` (`\q` quits).
+- Dagster UI, http://localhost:3000: **Lineage** shows raw tables flowing through staging
+  and intermediate models to marts; **Runs** shows each tenant's runs, logs and dbt tests.
+- The metric through Cube's REST API: `just metric demo_alpha` (or `demo_beta`, and
+  `quarter` as a second argument).
+- The data: `just psql`, then e.g. `select count(*) from demo_alpha_marts.fct_invoices;`
+  (`\q` quits).
 
 ## Working on one layer
 
@@ -67,8 +69,14 @@ just dbt all        # build and test the dbt models
 just test           # Python unit tests (no database needed)
 ```
 
-Tenant configs are in [tenants/](tenants/), the dbt project in [transform/](transform/),
-the Cube data model in [semantic/](semantic/) and the MCP server in [serving/](serving/).
+| Layer | Folder |
+|---|---|
+| Tenant configs | [tenants/](tenants/) |
+| Ingestion and orchestration (dlt, Dagster) | [pipelines/](pipelines/) |
+| Models (dbt) | [transform/](transform/) |
+| Semantic layer (Cube) | [semantic/](semantic/) |
+| MCP server | [serving/](serving/) |
+| Smoke test | [scripts/smoke/](scripts/smoke/) |
 
 ## Commands
 
@@ -76,6 +84,7 @@ the Cube data model in [semantic/](semantic/) and the MCP server in [serving/](s
 |---|---|---|
 | Start | `just up` | `docker compose up -d --build --wait` |
 | Run the pipeline (Dagster) | `just pipeline [tenant]` | `docker compose exec dagster-code plumber pipeline all` |
+| Whole-stack smoke test | `just smoke` | `docker compose run --rm --build smoke` |
 | Query the metric (Cube) | `just metric <tenant> [granularity]` | `docker compose exec cube node tools/query.js demo_alpha month` |
 | Cube API token | `just cube-token <tenant>` | `docker compose exec cube node tools/token.js demo_alpha` |
 | MCP check | `just mcp-check [granularity]` | `docker compose exec mcp plumber-mcp-check` |
@@ -92,9 +101,11 @@ the Cube data model in [semantic/](semantic/) and the MCP server in [serving/](s
 
 Without just, copy `.env.example` to `.env` yourself before the first `docker compose up`.
 
-## Repository layout
+## Configuration
 
-See the repo map in [AGENTS.md](AGENTS.md). Decisions are in [docs/adr/](docs/adr/).
+Everything is set in `.env` (git-ignored); `.env.example` documents each variable.
+Tenants are YAML files in `tenants/` (see [tenants/README.md](tenants/README.md)); point
+`TENANTS_DIR` at a private folder for real clients, and keep their configs out of this repo.
 
 ## Licence
 
