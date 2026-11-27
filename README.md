@@ -6,7 +6,9 @@ served to AI clients over MCP.
 > **Status:** v0, the plumbing. Fake data for two demo tenants flows from ingestion (dlt)
 > through Postgres and dbt models to a semantic layer (Cube), orchestrated by Dagster,
 > and an MCP server answers metric questions for one tenant. No real data sources yet.
-> Design: [docs/architecture.md](docs/architecture.md). Decisions: [docs/adr/](docs/adr/).
+> Design: [docs/architecture.md](docs/architecture.md), and an illustrated guide with
+> diagrams, client access and configuration in `docs/architecture.html` (open it in a
+> browser from a clone). Decisions: [docs/adr/](docs/adr/).
 
 ## Prerequisites
 

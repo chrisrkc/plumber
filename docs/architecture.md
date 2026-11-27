@@ -2,6 +2,10 @@
 
 How data moves through Plumber, and which component owns each step.
 
+For component and network diagrams, how to reach Postgres, Cube, Dagster and the MCP
+server, and where every setting lives, open [architecture.html](architecture.html) in a
+browser from a clone.
+
 ## Flow
 
 ```

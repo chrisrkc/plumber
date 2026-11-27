@@ -1,0 +1,1119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plumber architecture</title>
+<style>
+  :root {
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+    --bg: #f7f6f2; --surface: #ffffff; --surface-2: #f0eee8;
+    --text: #1f1e1c; --muted: #5d5b55; --faint: #8a877f;
+    --line: #dcd8cf; --line-strong: #8f8b82;
+    --accent: #1f6fa8; --accent-soft: #e3eef7;
+    --orch-fill: #f2eefa; --orch-line: #9d86d4;
+    --store-fill: #eaf2f9; --store-fill-2: #f7fafd; --store-line: #7fa9cf;
+    --sem-fill: #ecf6ee; --sem-line: #86bf90;
+    --serve-fill: #fcf4e4; --serve-line: #d7ac5c;
+    --cfg-fill: #f3f1ec; --cfg-line: #a9a496;
+    --code-bg: #efede7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151513; --surface: #1e1e1b; --surface-2: #262622;
+      --text: #ebe9e3; --muted: #aaa79e; --faint: #7d7a72;
+      --line: #383732; --line-strong: #77746b;
+      --accent: #6fb0e3; --accent-soft: #1b2b38;
+      --orch-fill: #221d2e; --orch-line: #7a66ad;
+      --store-fill: #18232e; --store-fill-2: #1c2a36; --store-line: #4f7ea8;
+      --sem-fill: #1a271d; --sem-line: #5b9466;
+      --serve-fill: #2a2316; --serve-line: #a98540;
+      --cfg-fill: #24231f; --cfg-line: #6d695f;
+      --code-bg: #2a2a26;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 40px 28px 80px;
+          display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 48px; }
+  nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; line-height: 1.5; }
+  nav.toc p { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .08em;
+              text-transform: uppercase; color: var(--faint); }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; }
+  nav.toc li { margin: 2px 0; }
+  nav.toc ol ol { padding-left: 14px; font-size: 13px; }
+  nav.toc a { color: var(--muted); text-decoration: none; }
+  nav.toc a:hover { color: var(--accent); }
+  @media (max-width: 980px) {
+    .wrap { grid-template-columns: 1fr; gap: 24px; }
+    nav.toc { position: static; }
+  }
+  main { min-width: 0; }
+  header .eyebrow { margin: 0; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+  h1 { font-size: 2.3rem; line-height: 1.15; margin: .2em 0 .4em; letter-spacing: -0.015em; }
+  h2 { font-size: 1.55rem; line-height: 1.25; margin: 2.4em 0 .5em; padding-top: 1em; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.2rem; margin: 1.6em 0 .4em; }
+  h4 { font-size: 1rem; margin: 1.3em 0 .3em; }
+  p, li, dd { max-width: 78ch; }
+  .lede { font-size: 1.1rem; color: var(--muted); max-width: 70ch; }
+  a { color: var(--accent); }
+  code { font-family: var(--mono); font-size: .86em; background: var(--code-bg);
+         padding: .08em .35em; border-radius: 4px; }
+  a code { color: var(--accent); }
+  pre { font-family: var(--mono); font-size: 13.5px; line-height: 1.55; background: var(--code-bg);
+        padding: 14px 16px; border-radius: 8px; overflow-x: auto; margin: .8em 0 1.2em; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  .flowline { font-size: 14px; background: var(--surface); border: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: .8em 0 1.4em; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); font-size: 12.5px; text-transform: uppercase;
+       letter-spacing: .05em; border-bottom: 1px solid var(--line-strong); }
+  td code { white-space: nowrap; }
+  td.wrap code, td .wrap { white-space: normal; }
+  .table-scroll { overflow-x: auto; }
+  .figure { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+            padding: 18px; margin: 1.2em 0 .6em; overflow-x: auto; }
+  .figure svg { display: block; width: 100%; min-width: 900px; height: auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--muted); margin: 6px 2px 1.4em; }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid; }
+  .ln { display: inline-block; width: 26px; height: 0; border-top: 2px solid var(--accent); }
+  .ln.ctl { border-top: 1.5px dashed var(--faint); }
+  .ln.conn { border-top: 1.5px solid var(--line-strong); }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 1.4em 0; }
+  .fact { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .fact b { display: block; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); font-weight: 600; margin-bottom: 4px; }
+  .fact span { font-size: 14.5px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+          padding: 4px 24px 18px; margin: 1.4em 0; }
+  .card h3 { margin-top: .9em; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .card h3 small { font-size: 13px; font-weight: 500; color: var(--faint); }
+  .card .where { font-size: 14px; color: var(--muted); }
+  .tag { display: inline-block; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; padding: 1px 8px;
+         border-radius: 999px; border: 1px solid; vertical-align: 2px; }
+  .tag.orch { background: var(--orch-fill); border-color: var(--orch-line); }
+  .tag.store { background: var(--store-fill); border-color: var(--store-line); }
+  .tag.sem { background: var(--sem-fill); border-color: var(--sem-line); }
+  .tag.serve { background: var(--serve-fill); border-color: var(--serve-line); }
+  .tag.cfg { background: var(--cfg-fill); border-color: var(--cfg-line); }
+  dl.concepts { margin: .4em 0 1em; }
+  dl.concepts dt { font-weight: 600; margin-top: .75em; }
+  dl.concepts dd { margin: .1em 0 0; }
+  .note { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px;
+          border-radius: 0 8px 8px 0; margin: 1em 0; font-size: 15px; }
+  .note.warn { border-left-color: var(--serve-line); background: var(--serve-fill); }
+  .layers { list-style: none; padding: 0; margin: 1em 0 1.4em; display: grid; gap: 8px; }
+  .layers li { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: start;
+               background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; max-width: none; }
+  .layers .n { font: 600 14px var(--mono); color: var(--accent); background: var(--accent-soft);
+               border-radius: 50%; width: 28px; height: 28px; display: grid; place-items: center; }
+  ol.steps li { margin: .35em 0; }
+  footer { margin-top: 3em; padding-top: 1.2em; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+
+  /* Diagrams */
+  .g-orch { fill: var(--orch-fill); stroke: var(--orch-line); stroke-width: 1.2; }
+  .g-store { fill: var(--store-fill); stroke: var(--store-line); stroke-width: 1.2; }
+  .g-store2 { fill: var(--store-fill-2); stroke: var(--store-line); stroke-width: 1; }
+  .g-sem { fill: var(--sem-fill); stroke: var(--sem-line); stroke-width: 1.2; }
+  .g-serve { fill: var(--serve-fill); stroke: var(--serve-line); stroke-width: 1.2; }
+  .g-cfg { fill: var(--cfg-fill); stroke: var(--cfg-line); stroke-width: 1.2; }
+  .b { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; }
+  .b-orch { fill: var(--surface); stroke: var(--orch-line); stroke-width: 1.4; }
+  .b-store { fill: var(--surface); stroke: var(--store-line); stroke-width: 1.4; }
+  .b-sem { fill: var(--surface); stroke: var(--sem-line); stroke-width: 1.4; }
+  .b-serve { fill: var(--surface); stroke: var(--serve-line); stroke-width: 1.4; }
+  .n-host { fill: none; stroke: var(--line-strong); stroke-width: 1.2; }
+  .n-docker { fill: var(--surface-2); stroke: var(--line-strong); stroke-width: 1.2; stroke-dasharray: 7 5; }
+  .n-dash { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 5 4; }
+  .n-pill { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+  .t-title { font-family: var(--mono); font-size: 13px; font-weight: 600; fill: var(--text); }
+  .t-head { font-family: var(--sans); font-size: 13px; font-weight: 600; fill: var(--text); }
+  .t-glabel { font-family: var(--sans); font-size: 13.5px; font-weight: 700; fill: var(--text); }
+  .t-sub { font-family: var(--sans); font-size: 12px; fill: var(--muted); }
+  .t-edge { font-family: var(--sans); font-size: 11.5px; fill: var(--muted); }
+  .t-cap { font-family: var(--sans); font-size: 11px; font-weight: 600; letter-spacing: .08em; fill: var(--faint); }
+  .t-pill { font-family: var(--mono); font-size: 12px; font-weight: 600; fill: var(--accent); }
+  .e-flow { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .e-ctl { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .e-conn { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+  .m-flow { fill: var(--accent); }
+  .m-ctl { fill: var(--faint); }
+  .m-conn { fill: var(--line-strong); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="toc" aria-label="Contents">
+  <p>Contents</p>
+  <ol>
+    <li><a href="#glance">At a glance</a></li>
+    <li><a href="#components">1. Components</a></li>
+    <li><a href="#network">2. Network</a></li>
+    <li><a href="#tech">3. Technologies and concepts</a>
+      <ol>
+        <li><a href="#t-compose">Compose, just, uv</a></li>
+        <li><a href="#t-postgres">Postgres</a></li>
+        <li><a href="#t-dlt">dlt</a></li>
+        <li><a href="#t-dbt">dbt</a></li>
+        <li><a href="#t-dagster">Dagster</a></li>
+        <li><a href="#t-cube">Cube</a></li>
+        <li><a href="#t-mcp">MCP server</a></li>
+      </ol>
+    </li>
+    <li><a href="#access">4. Client access</a>
+      <ol>
+        <li><a href="#a-postgres">Postgres</a></li>
+        <li><a href="#a-cube">Cube</a></li>
+        <li><a href="#a-dagster">Dagster</a></li>
+        <li><a href="#a-mcp">MCP</a></li>
+      </ol>
+    </li>
+    <li><a href="#config">5. Configuration</a>
+      <ol>
+        <li><a href="#c-layers">How it fits together</a></li>
+        <li><a href="#c-env">.env variables</a></li>
+        <li><a href="#c-fixed">Fixed settings</a></li>
+        <li><a href="#c-files">Config files</a></li>
+        <li><a href="#c-tenant">Tenants</a></li>
+        <li><a href="#c-changes">Common changes</a></li>
+      </ol>
+    </li>
+    <li><a href="#security">6. Security and v0 limits</a></li>
+  </ol>
+</nav>
+
+<main>
+<header>
+  <p class="eyebrow">Plumber · v0 · November 2026</p>
+  <h1>Plumber architecture</h1>
+  <p class="lede">How the platform is put together, how to reach each part of it, and where each
+  setting lives. Plumber loads data per tenant, models it, defines metrics in a semantic layer
+  and serves them to AI clients over MCP. Everything runs in Docker on one machine.</p>
+  <pre class="flowline"><code>dlt → Postgres &lt;tenant&gt;_raw → dbt → &lt;tenant&gt;_marts → Cube → MCP server → AI client
+(orchestrated by Dagster, one partition per tenant)</code></pre>
+  <p>Links to source files are relative to this file, so they work when you open it from a clone
+  (<code>docs/architecture.html</code>). The code is the source of truth; the reasons behind each
+  choice are in the decision records in <a href="adr/"><code>docs/adr/</code></a>.</p>
+</header>
+
+<section id="glance">
+  <h2>At a glance</h2>
+  <div class="facts">
+    <div class="fact"><b>Services</b><span><code>postgres</code>, <code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code>, <code>cube</code>, <code>mcp</code></span></div>
+    <div class="fact"><b>Host ports (127.0.0.1 only)</b><span>3000 Dagster · 4000 Cube · 5432 Postgres · 8000 MCP</span></div>
+    <div class="fact"><b>Databases</b><span><code>warehouse</code> for data, <code>dagster</code> for Dagster's metadata</span></div>
+    <div class="fact"><b>Database roles</b><span><code>plumber</code> writes, <code>cube_reader</code> reads marts, <code>dagster</code> owns its own database</span></div>
+    <div class="fact"><b>Tenants</b><span><code>demo_alpha</code>, <code>demo_beta</code>: fictional data from the dummy source</span></div>
+    <div class="fact"><b>Metric</b><span><code>invoiced_revenue</code> (EUR) in the Cube view <code>finance</code></span></div>
+  </div>
+  <p>From a fresh clone: <code>just up</code> starts the stack, <code>just pipeline</code> loads and
+  models every tenant, <code>just smoke</code> checks every layer end to end. See the
+  <a href="../README.md">README</a> for setup.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="components">
+  <h2>1. Components</h2>
+  <p>Dagster runs two steps per tenant inside its code location: dlt loads raw data into
+  Postgres, then dbt builds the models. Cube reads only the finished marts and turns them into
+  named metrics. The MCP server is the only part AI clients talk to, and it only talks to Cube.</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 1100 700" role="img" aria-labelledby="cd-title cd-desc">
+    <title id="cd-title">Plumber component diagram</title>
+    <desc id="cd-desc">Tenant config files define Dagster's partitions and the tenants Cube accepts. Dagster's code location runs dlt, which loads the tenant's raw schema in the Postgres warehouse database, and dbt, which builds the staging, intermediate and marts schemas. Cube reads the marts as the read-only cube_reader role and exposes the finance view. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
+    <defs>
+      <marker id="cf" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-flow"/></marker>
+      <marker id="cc" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-ctl"/></marker>
+    </defs>
+
+    <!-- Config -->
+    <rect class="g-cfg" x="250" y="18" width="200" height="52" rx="8"/>
+    <text class="t-title" x="266" y="40">tenants/&lt;id&gt;.yaml</text>
+    <text class="t-sub" x="266" y="58">one config file per tenant</text>
+    <path class="e-ctl" d="M450,44 H925 V330" marker-end="url(#cc)"/>
+    <text class="t-edge" x="933" y="306">known tenants</text>
+
+    <!-- Dagster -->
+    <rect class="g-orch" x="20" y="90" width="880" height="182" rx="12"/>
+    <text class="t-glabel" x="36" y="114">Dagster · orchestration</text>
+    <rect class="b-orch" x="40" y="128" width="628" height="128" rx="8"/>
+    <text class="t-title" x="56" y="152">dagster-code</text>
+    <text class="t-sub" x="56" y="171">code location plumber.definitions · job pipeline · one partition per tenant</text>
+    <rect class="b" x="56" y="186" width="128" height="56" rx="6"/>
+    <text class="t-title" x="68" y="209">ingest_dummy</text>
+    <text class="t-sub" x="68" y="229">dlt pipeline</text>
+    <rect class="b" x="208" y="186" width="444" height="56" rx="6"/>
+    <text class="t-title" x="220" y="209">dbt_models</text>
+    <text class="t-sub" x="220" y="229">dagster-dbt: dbt build for the run's tenant (models + tests)</text>
+    <rect class="b-orch" x="692" y="128" width="188" height="56" rx="8"/>
+    <text class="t-title" x="706" y="151">dagster-webserver</text>
+    <text class="t-sub" x="706" y="171">UI, GraphQL · queues runs</text>
+    <rect class="b-orch" x="692" y="200" width="188" height="56" rx="8"/>
+    <text class="t-title" x="706" y="223">dagster-daemon</text>
+    <text class="t-sub" x="706" y="243">starts runs · schedules</text>
+    <path class="e-ctl" d="M692,156 H668" marker-end="url(#cc)"/>
+    <path class="e-ctl" d="M692,228 H668" marker-end="url(#cc)"/>
+
+    <!-- Postgres -->
+    <rect class="g-store" x="20" y="300" width="660" height="380" rx="12"/>
+    <text class="t-glabel" x="664" y="324" text-anchor="end">Postgres 18 · container postgres</text>
+    <rect class="g-store2" x="40" y="338" width="620" height="214" rx="10"/>
+    <text class="t-head" x="644" y="360" text-anchor="end">database warehouse · owner plumber</text>
+
+    <rect class="b-store" x="56" y="388" width="128" height="90" rx="6"/>
+    <text class="t-title" x="68" y="411">_raw</text>
+    <text class="t-sub" x="68" y="431">loaded by dlt</text>
+    <text class="t-sub" x="68" y="449">dummy_* tables</text>
+    <text class="t-sub" x="68" y="467">+ _dlt_* state</text>
+
+    <rect class="b-store" x="208" y="388" width="128" height="90" rx="6"/>
+    <text class="t-title" x="220" y="411">_staging</text>
+    <text class="t-sub" x="220" y="431">views</text>
+    <text class="t-sub" x="220" y="449">stg_dummy__*</text>
+    <text class="t-sub" x="220" y="467">rename and cast</text>
+
+    <rect class="b-store" x="360" y="388" width="128" height="90" rx="6"/>
+    <text class="t-title" x="372" y="411">_intermediate</text>
+    <text class="t-sub" x="372" y="431">views</text>
+    <text class="t-sub" x="372" y="449">int_invoices_…</text>
+    <text class="t-sub" x="372" y="467">joins, logic</text>
+
+    <rect class="b-store" x="512" y="388" width="128" height="90" rx="6"/>
+    <text class="t-title" x="524" y="411">_marts</text>
+    <text class="t-sub" x="524" y="431">tables</text>
+    <text class="t-sub" x="524" y="449">fct_invoices</text>
+    <text class="t-sub" x="524" y="467">dim_customers</text>
+
+    <path class="e-flow" d="M184,433 H208" marker-end="url(#cf)"/>
+    <path class="e-flow" d="M336,433 H360" marker-end="url(#cf)"/>
+    <path class="e-flow" d="M488,433 H512" marker-end="url(#cf)"/>
+
+    <text class="t-sub" x="56" y="508">Each tenant has its own set: demo_alpha_raw … demo_alpha_marts, demo_beta_raw …</text>
+    <text class="t-sub" x="56" y="528">cube_reader can read the _marts schemas only. dlt keeps a _raw_staging schema for merges.</text>
+
+    <rect class="g-store2" x="40" y="570" width="620" height="92" rx="10"/>
+    <text class="t-head" x="56" y="594">database dagster · owner dagster</text>
+    <text class="t-sub" x="56" y="615">Dagster's run storage: runs, event logs, schedule state (pipelines/dagster.yaml).</text>
+    <text class="t-sub" x="56" y="635">Used by dagster-webserver, dagster-daemon and dagster-code. Can't read the warehouse.</text>
+
+    <!-- Arrows that cross group borders: drawn after the groups so they stay on top -->
+    <path class="e-ctl" d="M350,70 V128" marker-end="url(#cc)"/>
+    <text class="t-edge" x="358" y="85">partitions</text>
+    <path class="e-flow" d="M120,242 V388" marker-end="url(#cf)"/>
+    <text class="t-edge" x="128" y="291">dlt load (merge)</text>
+    <path class="e-flow" d="M272,242 V388" marker-end="url(#cf)"/>
+    <text class="t-edge" x="280" y="291">dbt build</text>
+
+    <!-- Marts to Cube -->
+    <path class="e-flow" d="M640,433 H770" marker-end="url(#cf)"/>
+    <text class="t-edge" x="725" y="424" text-anchor="middle">cube_reader</text>
+    <text class="t-edge" x="725" y="452" text-anchor="middle">read-only</text>
+
+    <!-- Cube -->
+    <rect class="g-sem" x="770" y="330" width="310" height="172" rx="12"/>
+    <text x="786" y="354"><tspan class="t-title">cube</tspan><tspan class="t-sub" dx="8">semantic layer · Cube 1.6</tspan></text>
+    <text class="t-sub" x="786" y="373">REST API · tenant from the signed token</text>
+    <rect class="b-sem" x="786" y="386" width="136" height="66" rx="6"/>
+    <text class="t-title" x="798" y="407">invoices</text>
+    <text class="t-title" x="798" y="424">customers</text>
+    <text class="t-sub" x="798" y="442">cubes · private</text>
+    <rect class="b-sem" x="944" y="386" width="120" height="66" rx="6"/>
+    <text class="t-title" x="956" y="407">finance</text>
+    <text class="t-sub" x="956" y="425">view · public</text>
+    <path class="e-flow" d="M922,419 H944" marker-end="url(#cf)"/>
+    <text class="t-sub" x="786" y="474">measure invoiced_revenue (EUR)</text>
+    <text class="t-sub" x="786" y="492">sql_table: &lt;tenant&gt;_marts.fct_invoices</text>
+
+    <!-- MCP and client -->
+    <path class="e-flow" d="M925,502 V540" marker-end="url(#cf)"/>
+    <text class="t-edge" x="935" y="526">REST + JWT</text>
+    <rect class="g-serve" x="770" y="540" width="310" height="60" rx="12"/>
+    <text x="786" y="564"><tspan class="t-title">mcp</tspan><tspan class="t-sub" dx="8">MCP server</tspan></text>
+    <text class="t-sub" x="786" y="584">tool get_metric · one tenant (MCP_TENANT)</text>
+    <path class="e-flow" d="M925,600 V632" marker-end="url(#cf)"/>
+    <text class="t-edge" x="935" y="621">MCP over HTTP</text>
+    <rect class="b" x="770" y="632" width="310" height="52" rx="10"/>
+    <text class="t-head" x="786" y="655">AI client</text>
+    <text class="t-sub" x="786" y="673">Claude Code or another MCP client</text>
+  </svg>
+  </div>
+  <div class="legend">
+    <span><i class="ln"></i>data flow</span>
+    <span><i class="ln ctl"></i>control or configuration</span>
+    <span><i class="sw" style="background:var(--orch-fill);border-color:var(--orch-line)"></i>orchestration</span>
+    <span><i class="sw" style="background:var(--store-fill);border-color:var(--store-line)"></i>storage</span>
+    <span><i class="sw" style="background:var(--sem-fill);border-color:var(--sem-line)"></i>semantic layer</span>
+    <span><i class="sw" style="background:var(--serve-fill);border-color:var(--serve-line)"></i>serving</span>
+    <span><i class="sw" style="background:var(--cfg-fill);border-color:var(--cfg-line)"></i>configuration</span>
+  </div>
+
+  <h3>Components and versions</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Layer</th><th>Tool</th><th>Code</th><th>Runs in</th><th>Decision</th></tr></thead>
+    <tbody>
+      <tr><td>Storage</td><td>PostgreSQL 18.7</td><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/</code></a></td><td><code>postgres</code></td><td><a href="adr/0004-storage-postgres.md">ADR 0004</a></td></tr>
+      <tr><td>Ingestion</td><td>dlt 1.32</td><td><a href="../pipelines/src/plumber/sources/dummy.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a></td></tr>
+      <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a></td></tr>
+      <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a></td></tr>
+      <tr><td>Semantic layer</td><td>Cube 1.6.78</td><td><a href="../semantic/cube.js"><code>semantic/</code></a></td><td><code>cube</code></td><td><a href="adr/0009-semantic-layer-cube.md">ADR 0009</a></td></tr>
+      <tr><td>Serving</td><td>MCP Python SDK 2.3 (<code>MCPServer</code>)</td><td><a href="../serving/src/plumber_mcp/server.py"><code>serving/</code></a></td><td><code>mcp</code></td><td><a href="adr/0010-serving-mcp.md">ADR 0010</a></td></tr>
+      <tr><td>Packaging</td><td>Docker Compose, just, uv 0.13, Python 3.12</td><td><a href="../compose.yaml"><code>compose.yaml</code></a>, <a href="../justfile"><code>justfile</code></a></td><td>host</td><td><a href="adr/0003-packaging-compose-just-uv.md">ADR 0003</a></td></tr>
+      <tr><td>Tenancy</td><td>one YAML file and one schema set per tenant</td><td><a href="../tenants/README.md"><code>tenants/</code></a></td><td>all</td><td><a href="adr/0005-multi-tenancy.md">ADR 0005</a></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>One pipeline run, step by step</h3>
+  <ol class="steps">
+    <li>A run of job <code>pipeline</code> is requested for one partition, say <code>demo_alpha</code>: from the UI,
+      from <code>just pipeline</code>, or by the <code>daily_pipeline</code> schedule. The webserver writes it to the run
+      queue in the <code>dagster</code> database.</li>
+    <li>The daemon takes it off the queue (at most 4 runs at a time) and asks <code>dagster-code</code> over gRPC to
+      launch it. The run executes as a subprocess in <code>dagster-code</code>, the only long-running container that
+      holds warehouse credentials.</li>
+    <li><code>ingest_dummy</code> reads <code>tenants/demo_alpha.yaml</code>, generates the dummy rows and runs a dlt
+      pipeline named <code>demo_alpha_dummy</code> into <code>demo_alpha_raw</code>, merging on primary keys.</li>
+    <li><code>dbt_models</code> runs <code>dbt build --vars '{"tenant": "demo_alpha"}'</code>: staging views, the
+      intermediate view, the mart tables, and every test, in dependency order. dbt grants <code>cube_reader</code>
+      read access to the marts.</li>
+    <li>Cube queries <code>demo_alpha_marts</code> directly when asked (there are no pre-aggregations to refresh).</li>
+    <li>The MCP server answers <code>get_metric</code> by sending Cube a query with a short-lived token for its tenant.</li>
+  </ol>
+</section>
+
+<!-- ============================================================ -->
+<section id="network">
+  <h2>2. Network</h2>
+  <p>Everything runs on one machine. Compose puts the six services on one bridge network,
+  <code>plumber_default</code>, where they reach each other by service name (<code>postgres</code>,
+  <code>cube</code>, …). Four ports are published to the host, all bound to <code>127.0.0.1</code>, so
+  nothing is reachable from other machines. Dagster's gRPC port 4266 isn't published.</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 1100 610" role="img" aria-labelledby="nd-title nd-desc">
+    <title id="nd-title">Plumber network diagram</title>
+    <desc id="nd-desc">On the Windows host, a browser reaches the Dagster webserver on 127.0.0.1 port 3000, SQL clients reach Postgres on port 5432, HTTP clients reach Cube on port 4000 and AI clients reach the MCP server on port 8000. Inside Docker, on the network plumber_default, the Dagster webserver and daemon call the code location over gRPC on port 4266; the three Dagster services connect to Postgres as role dagster, and the code location also as plumber; Cube connects to Postgres as cube_reader; the MCP server calls Cube over HTTP with a signed token.</desc>
+    <defs>
+      <marker id="nf" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-flow"/></marker>
+      <marker id="nc" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-conn"/></marker>
+      <marker id="nd" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-ctl"/></marker>
+    </defs>
+
+    <rect class="n-host" x="8" y="8" width="1084" height="594" rx="16"/>
+    <text class="t-glabel" x="28" y="36">Your machine (Windows 11)</text>
+    <text class="t-cap" x="28" y="80">CLIENTS ON THE HOST</text>
+    <text class="t-cap" x="236" y="80">PUBLISHED PORTS</text>
+
+    <rect class="n-docker" x="380" y="56" width="696" height="530" rx="12"/>
+    <text class="t-glabel" x="400" y="82">Docker Desktop (WSL2) · Compose project plumber · network plumber_default</text>
+
+    <!-- Host to containers -->
+    <path class="e-flow" d="M212,134 H408" marker-end="url(#nf)"/>
+    <path class="e-flow" d="M212,272 H408" marker-end="url(#nf)"/>
+    <path class="e-flow" d="M212,402 H408" marker-end="url(#nf)"/>
+    <path class="e-flow" d="M212,508 H408" marker-end="url(#nf)"/>
+
+    <rect class="b" x="28" y="106" width="184" height="56" rx="8"/>
+    <text class="t-head" x="42" y="129">Web browser</text>
+    <text class="t-sub" x="42" y="149">Dagster UI and GraphQL</text>
+    <rect class="b" x="28" y="244" width="184" height="56" rx="8"/>
+    <text class="t-head" x="42" y="267">SQL client</text>
+    <text class="t-sub" x="42" y="287">psql, DBeaver, notebooks</text>
+    <rect class="b" x="28" y="374" width="184" height="56" rx="8"/>
+    <text class="t-head" x="42" y="397">HTTP client</text>
+    <text class="t-sub" x="42" y="417">PowerShell, curl, apps</text>
+    <rect class="b" x="28" y="480" width="184" height="56" rx="8"/>
+    <text class="t-head" x="42" y="503">AI client</text>
+    <text class="t-sub" x="42" y="523">Claude Code and others</text>
+
+    <rect class="n-pill" x="236" y="120" width="124" height="28" rx="14"/>
+    <text class="t-pill" x="298" y="138" text-anchor="middle">127.0.0.1:3000</text>
+    <rect class="n-pill" x="236" y="258" width="124" height="28" rx="14"/>
+    <text class="t-pill" x="298" y="276" text-anchor="middle">127.0.0.1:5432</text>
+    <rect class="n-pill" x="236" y="388" width="124" height="28" rx="14"/>
+    <text class="t-pill" x="298" y="406" text-anchor="middle">127.0.0.1:4000</text>
+    <rect class="n-pill" x="236" y="494" width="124" height="28" rx="14"/>
+    <text class="t-pill" x="298" y="512" text-anchor="middle">127.0.0.1:8000</text>
+
+    <!-- Dagster row -->
+    <rect class="b-orch" x="408" y="104" width="180" height="60" rx="8"/>
+    <text class="t-title" x="422" y="128">dagster-webserver</text>
+    <text class="t-sub" x="422" y="148">3000 · UI, GraphQL</text>
+    <rect class="b-orch" x="652" y="104" width="180" height="60" rx="8"/>
+    <text class="t-title" x="666" y="128">dagster-code</text>
+    <text class="t-sub" x="666" y="148">4266 · gRPC · runs jobs</text>
+    <rect class="b-orch" x="896" y="104" width="160" height="60" rx="8"/>
+    <text class="t-title" x="910" y="128">dagster-daemon</text>
+    <text class="t-sub" x="910" y="148">no port</text>
+    <path class="e-ctl" d="M588,134 H652" marker-end="url(#nd)"/>
+    <text class="t-edge" x="620" y="126" text-anchor="middle">gRPC</text>
+    <path class="e-ctl" d="M896,134 H832" marker-end="url(#nd)"/>
+    <text class="t-edge" x="864" y="126" text-anchor="middle">gRPC</text>
+
+    <!-- Postgres -->
+    <rect class="b-store" x="408" y="232" width="648" height="80" rx="8"/>
+    <text class="t-title" x="422" y="256">postgres</text>
+    <text class="t-sub" x="422" y="276">5432 · databases warehouse and dagster</text>
+    <text class="t-sub" x="422" y="296">volume pgdata · init SQL from infra/postgres/init, run on first start only</text>
+    <path class="e-conn" d="M498,164 V232" marker-end="url(#nc)"/>
+    <text class="t-edge" x="506" y="203">dagster</text>
+    <path class="e-conn" d="M742,164 V232" marker-end="url(#nc)"/>
+    <text class="t-edge" x="750" y="203">plumber, dagster</text>
+    <path class="e-conn" d="M976,164 V232" marker-end="url(#nc)"/>
+    <text class="t-edge" x="984" y="203">dagster</text>
+
+    <!-- Cube and MCP -->
+    <rect class="b-sem" x="408" y="372" width="180" height="60" rx="8"/>
+    <text class="t-title" x="422" y="396">cube</text>
+    <text class="t-sub" x="422" y="416">4000 · /cubejs-api/v1</text>
+    <path class="e-conn" d="M498,372 V312" marker-end="url(#nc)"/>
+    <text class="t-edge" x="506" y="347">cube_reader</text>
+    <rect class="b-serve" x="408" y="478" width="180" height="60" rx="8"/>
+    <text class="t-title" x="422" y="502">mcp</text>
+    <text class="t-sub" x="422" y="522">8000 · /mcp, /health</text>
+    <path class="e-conn" d="M498,478 V432" marker-end="url(#nc)"/>
+    <text class="t-edge" x="506" y="460">HTTP + JWT</text>
+
+    <!-- One-off and volumes -->
+    <rect class="n-dash" x="652" y="372" width="404" height="92" rx="8"/>
+    <text class="t-head" x="666" y="395">One-off containers (Compose profiles)</text>
+    <text class="t-sub" x="666" y="415">pipelines → postgres as plumber: just ingest, just dbt</text>
+    <text class="t-sub" x="666" y="434">smoke → every service: just smoke</text>
+    <text class="t-sub" x="666" y="453">pipelines-test, mcp-test: just test (no other service)</text>
+    <rect class="b" x="652" y="478" width="404" height="60" rx="8"/>
+    <text class="t-head" x="666" y="501">Named volumes</text>
+    <text class="t-sub" x="666" y="521">pgdata (Postgres data) · dagster_storage (Dagster run logs)</text>
+  </svg>
+  </div>
+  <div class="legend">
+    <span><i class="ln"></i>from the host, through a published port</span>
+    <span><i class="ln conn"></i>inside Docker, labelled with the database role or protocol</span>
+    <span><i class="ln ctl"></i>Dagster gRPC</span>
+  </div>
+
+  <h3>Every connection</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>From</th><th>To</th><th>Port, protocol</th><th>Credential</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Browser on the host</td><td><code>dagster-webserver</code></td><td>127.0.0.1:3000, HTTP</td><td>none</td><td>Dagster UI and GraphQL API</td></tr>
+      <tr><td>SQL client on the host</td><td><code>postgres</code></td><td>127.0.0.1:5432, Postgres wire</td><td>a database role and its password</td><td>inspect data while developing</td></tr>
+      <tr><td>HTTP client on the host</td><td><code>cube</code></td><td>127.0.0.1:4000, HTTP</td><td>JWT with a <code>tenant</code> claim</td><td>metric queries</td></tr>
+      <tr><td>AI client on the host</td><td><code>mcp</code></td><td>127.0.0.1:8000, HTTP (<code>/mcp</code>)</td><td>none; Host and Origin must be local</td><td>MCP tool calls</td></tr>
+      <tr><td><code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><code>dagster-code</code></td><td>4266, gRPC</td><td>none (internal)</td><td>load definitions; launch runs</td></tr>
+      <tr><td>all three Dagster services</td><td><code>postgres</code> / <code>dagster</code></td><td>5432</td><td>role <code>dagster</code></td><td>runs, event logs, schedules</td></tr>
+      <tr><td>runs in <code>dagster-code</code>; <code>pipelines</code></td><td><code>postgres</code> / <code>warehouse</code></td><td>5432</td><td>role <code>plumber</code></td><td>dlt loads, dbt builds</td></tr>
+      <tr><td><code>dagster-code</code> (<code>just pipeline</code>)</td><td><code>dagster-webserver</code></td><td>3000, GraphQL</td><td>none</td><td>submit runs and wait for them</td></tr>
+      <tr><td><code>cube</code></td><td><code>postgres</code> / <code>warehouse</code></td><td>5432</td><td>role <code>cube_reader</code></td><td>read <code>&lt;tenant&gt;_marts</code></td></tr>
+      <tr><td><code>mcp</code></td><td><code>cube</code></td><td>4000, HTTP</td><td>JWT for <code>MCP_TENANT</code>, 5 minutes</td><td><code>/meta</code> and <code>/load</code></td></tr>
+      <tr><td><code>smoke</code></td><td>every service</td><td>3000, 5432, 4000, 8000</td><td><code>plumber</code>; JWTs it signs</td><td>whole-stack checks</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Host ports come from <code>.env</code> (<code>DAGSTER_PORT</code>, <code>POSTGRES_PORT</code>,
+  <code>CUBE_PORT</code>, <code>MCP_PORT</code>); the ports inside the containers never change. The
+  <code>tenants/</code> folder is mounted read-only into <code>dagster-code</code>, <code>cube</code>,
+  <code>pipelines</code> and <code>smoke</code>.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="tech">
+  <h2>3. Technologies and core concepts</h2>
+  <p>For each tool: what it does here, the ideas you need to work with it, and how to drive it.
+  Run commands from the repo root. Every <code>just</code> recipe is a thin <code>docker compose</code>
+  wrapper; read the <a href="../justfile"><code>justfile</code></a> for the raw command.</p>
+
+  <!-- Compose / just / uv -->
+  <div class="card" id="t-compose">
+    <h3>Docker Compose, just and uv <span class="tag cfg">packaging</span></h3>
+    <p>Compose defines and runs every container; just gives the common tasks short names; uv
+    pins Python dependencies. Nothing else needs installing on the host.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Service and profile</dt>
+      <dd>Each container is a service in <code>compose.yaml</code>. Six run all the time. Five more
+      (<code>pipelines</code>, <code>pipelines-test</code>, <code>mcp-test</code>, <code>smoke</code>,
+      <code>uv-lock</code>) sit in the <code>jobs</code>, <code>test</code> and <code>tools</code>
+      profiles, so <code>docker compose up</code> doesn't start them; <code>just</code> runs them on demand.</dd>
+      <dt>Images</dt>
+      <dd>Four images are built from the repo: <code>plumber-pipelines</code> (Dagster, dlt, dbt; targets
+      <code>runtime</code> and <code>test</code>), <code>plumber-cube</code>, <code>plumber-mcp</code> and
+      <code>plumber-smoke</code>. Code and models are baked in, so a change needs a rebuild:
+      <code>just up</code> always builds.</dd>
+      <dt>Health checks and start order</dt>
+      <dd>Every service has a health check, and dependants wait for <code>service_healthy</code>:
+      postgres → dagster-code → webserver and daemon; postgres → cube → mcp. <code>just up</code>
+      (<code>--wait</code>) returns only when the whole chain is healthy.</dd>
+      <dt>Volumes and mounts</dt>
+      <dd>Named volumes hold state (<code>pgdata</code>, <code>dagster_storage</code>); read-only bind mounts bring
+      in the tenant files and the Postgres init SQL.</dd>
+      <dt>Interpolation</dt>
+      <dd><code>${VAR:?message}</code> stops Compose with a message if <code>.env</code> lacks a required
+      value; <code>${VAR:-default}</code> falls back to a default.</dd>
+      <dt>Locked dependencies</dt>
+      <dd>Each Python project (<code>pipelines/</code>, <code>serving/</code>, <code>scripts/smoke/</code>) has a
+      <code>pyproject.toml</code> and a committed <code>uv.lock</code>; images install with
+      <code>uv sync --locked</code>. Edit a <code>pyproject.toml</code>, then <code>just lock</code>.</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just up              # build, start, wait until healthy (creates .env on first run)
+just ps              # status of every service
+just logs cube       # follow one service's logs (or all: just logs)
+just test            # unit tests: pipelines and MCP server
+just down            # stop; data is kept
+just nuke            # stop and DELETE all data volumes (asks first)</code></pre>
+    <p class="where">Where: <a href="../compose.yaml"><code>compose.yaml</code></a>,
+    <a href="../justfile"><code>justfile</code></a>, <a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a>,
+    <a href="../serving/Dockerfile"><code>serving/Dockerfile</code></a>, <a href="../semantic/Dockerfile"><code>semantic/Dockerfile</code></a>.</p>
+  </div>
+
+  <!-- Postgres -->
+  <div class="card" id="t-postgres">
+    <h3>PostgreSQL <small>18.7</small> <span class="tag store">storage</span></h3>
+    <p>The only data store. One server holds the warehouse and Dagster's own metadata, kept apart
+    by database and role.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Databases</dt>
+      <dd><code>warehouse</code> (owner <code>plumber</code>) holds tenant data; <code>dagster</code> (owner
+      <code>dagster</code>) holds runs, event logs and schedule state.</dd>
+      <dt>Roles</dt>
+      <dd><code>postgres</code> is the superuser, for bootstrap and admin. <code>plumber</code> writes the
+      warehouse (dlt and dbt). <code>dagster</code> owns the <code>dagster</code> database and can't connect to
+      the warehouse. <code>cube_reader</code> can connect to the warehouse and read <code>*_marts</code> only.</dd>
+      <dt>Schemas</dt>
+      <dd>Four per tenant, <code>&lt;tenant&gt;_raw</code>, <code>_staging</code>, <code>_intermediate</code>,
+      <code>_marts</code>, created by the pipeline as <code>plumber</code>. dlt adds
+      <code>&lt;tenant&gt;_raw_staging</code> for merges. Nothing lives in <code>public</code>.</dd>
+      <dt>Bootstrap</dt>
+      <dd><a href="../infra/postgres/init/01-init.sql"><code>01-init.sql</code></a> creates the roles and databases.
+      It runs <em>only</em> when the <code>pgdata</code> volume is empty, reading passwords from the environment
+      with psql's <code>\getenv</code>.</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just psql                 # psql as postgres, database warehouse
+just psql dagster         # Dagster's database
+\dn demo_alpha_*          -- inside psql: one tenant's schemas</code></pre>
+    <p class="where">More in <a href="#a-postgres">client access</a>. Where:
+    <a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/init/01-init.sql</code></a>,
+    the <code>postgres</code> service in <a href="../compose.yaml"><code>compose.yaml</code></a>.</p>
+  </div>
+
+  <!-- dlt -->
+  <div class="card" id="t-dlt">
+    <h3>dlt <small>1.32</small> <span class="tag orch">ingestion</span></h3>
+    <p>Extracts data from a source and loads it into <code>&lt;tenant&gt;_raw</code>. v0 has one
+    source, <code>dummy</code>, which generates the same fictional trades-business data every
+    time for a given seed.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Source and resources</dt>
+      <dd>A source (<code>@dlt.source</code>) groups resources; each resource becomes a table.
+      <code>dummy_source</code> yields <code>customers</code>, <code>jobs</code> and <code>invoices</code>, each with a
+      primary key and explicit column types. <code>max_table_nesting=0</code> stops dlt from splitting
+      nested values into child tables.</dd>
+      <dt>Pipeline</dt>
+      <dd><code>dlt.pipeline(pipeline_name="&lt;tenant&gt;_dummy", destination=postgres,
+      dataset_name="&lt;tenant&gt;_raw")</code>. A run extracts, normalises and loads one load package.
+      Credentials come from the <code>WAREHOUSE_*</code> environment variables.</dd>
+      <dt>Write disposition: merge</dt>
+      <dd>Rows are upserted on the primary key through the <code>&lt;tenant&gt;_raw_staging</code> schema,
+      so running a load twice never duplicates rows.</dd>
+      <dt>Table names and state</dt>
+      <dd>Tables are named <code>&lt;source&gt;_&lt;table&gt;</code>, e.g. <code>demo_alpha_raw.dummy_invoices</code>.
+      dlt also keeps <code>_dlt_loads</code>, <code>_dlt_version</code> and <code>_dlt_pipeline_state</code> there.</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just ingest demo_alpha    # load one tenant, outside Dagster
+just ingest all           # every tenant</code></pre>
+    <p>Dagster's <code>ingest_dummy</code> asset calls the same <code>ingest_tenant()</code> function.</p>
+    <p class="where">Where: <a href="../pipelines/src/plumber/sources/dummy.py"><code>sources/dummy.py</code></a>,
+    <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a>, tenant settings in
+    <a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a>.</p>
+  </div>
+
+  <!-- dbt -->
+  <div class="card" id="t-dbt">
+    <h3>dbt <small>dbt-core 1.12, dbt-postgres 1.11</small> <span class="tag orch">modelling</span></h3>
+    <p>Turns raw tables into tested models in three layers. Runs once per tenant, with the tenant
+    passed in as a variable.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Project and profile</dt>
+      <dd><a href="../transform/dbt_project.yml"><code>dbt_project.yml</code></a> sets layers, materialisations, grants
+      and hooks. <a href="../transform/profiles.yml"><code>profiles.yml</code></a> reads the connection from the
+      environment; the password comes from <code>DBT_ENV_SECRET_WAREHOUSE_PASSWORD</code>, which dbt keeps
+      out of its logs.</dd>
+      <dt>Models, sources and refs</dt>
+      <dd>A model is a <code>select</code> statement. <code>{{ source('dummy', 'invoices') }}</code> points at a raw
+      table, <code>{{ ref('…') }}</code> at another model; together they form the dependency graph.</dd>
+      <dt>Layers</dt>
+      <dd>staging: one view per source table, rename and cast only (<code>stg_&lt;source&gt;__&lt;table&gt;</code>).
+      intermediate: views with joins and business logic (<code>int_&lt;entity&gt;_&lt;verb&gt;</code>).
+      marts: tables Cube reads (<code>fct_</code>, <code>dim_</code>).</dd>
+      <dt>The tenant variable</dt>
+      <dd>Every run gets <code>--vars '{"tenant": "&lt;id&gt;"}'</code>. The
+      <a href="../transform/macros/generate_schema_name.sql"><code>generate_schema_name</code></a> macro validates
+      the id and turns <code>+schema: marts</code> into <code>&lt;tenant&gt;_marts</code>. Sources read
+      <code>{{ var('tenant') }}_raw</code>. Never hard-code a schema.</dd>
+      <dt>Tests</dt>
+      <dd>Generic data tests on keys and columns (<code>unique</code>, <code>not_null</code>,
+      <code>relationships</code>, <code>accepted_values</code>); two singular tests in
+      <a href="../transform/tests/"><code>transform/tests/</code></a> (gross equals net plus VAT; marts reconcile to raw);
+      one unit test on the intermediate model. <code>dbt build</code> runs models and tests in dependency order
+      and skips what's downstream of a failure.</dd>
+      <dt>Grants</dt>
+      <dd>Marts get <code>+grants: select: [cube_reader]</code>; the on-run-end hook
+      <a href="../transform/macros/grant_schema_usage.sql"><code>grant_schema_usage</code></a> lets
+      <code>cube_reader</code> use each <code>*_marts</code> schema.</dd>
+      <dt>Manifest</dt>
+      <dd>The image runs <code>dbt parse</code> at build time. Dagster reads the resulting
+      <code>manifest.json</code> and makes one asset per model.</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just dbt demo_alpha                         # dbt build for one tenant
+just dbt all                                # every tenant
+just dbt demo_alpha test --select marts     # any dbt command, tenant var set for you
+just dbt demo_alpha ls                      # list models and tests</code></pre>
+    <p class="where">Where: <a href="../transform/dbt_project.yml"><code>transform/</code></a>; models in
+    <code>transform/models/{staging,intermediate,marts}/</code>; the wrapper is
+    <a href="../pipelines/src/plumber/transform.py"><code>transform.py</code></a>.</p>
+  </div>
+
+  <!-- Dagster -->
+  <div class="card" id="t-dagster">
+    <h3>Dagster <small>1.13, dagster-dbt 0.29</small> <span class="tag orch">orchestration</span></h3>
+    <p>Runs ingest then dbt for each tenant, on demand or on a schedule, and shows runs, lineage
+    and logs in a web UI.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Definitions and code location</dt>
+      <dd><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a> builds one
+      <code>Definitions</code> object: assets, a job, a schedule and the dbt resource. <code>dagster-code</code>
+      serves it over gRPC on port 4266 as the code location <code>plumber</code>;
+      <a href="../pipelines/workspace.yaml"><code>workspace.yaml</code></a> tells the webserver and daemon where to find it.</dd>
+      <dt>Instance</dt>
+      <dd><a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a> in <code>DAGSTER_HOME</code> configures
+      storage (the <code>dagster</code> database), the run queue (at most 4 runs at once), the run launcher
+      and log storage on the <code>dagster_storage</code> volume. Telemetry is off.</dd>
+      <dt>Assets and lineage</dt>
+      <dd>An asset is a table Dagster knows how to produce. <code>ingest_dummy</code> is a multi-asset producing
+      <code>dummy/customers</code>, <code>dummy/jobs</code> and <code>dummy/invoices</code>, the same keys
+      dagster-dbt gives the dbt sources, so lineage runs from dlt into dbt without extra mapping.
+      <code>dbt_models</code> (<code>@dbt_assets</code>) makes one asset per model, grouped by layer.</dd>
+      <dt>Partitions</dt>
+      <dd>A <code>StaticPartitionsDefinition</code> built from the tenant files: each partition key is a tenant id.
+      Every asset is partitioned, so every run is for exactly one tenant. A new tenant file shows up
+      after the code location reloads.</dd>
+      <dt>Job and schedule</dt>
+      <dd>Job <code>pipeline</code> selects all assets. Schedule <code>daily_pipeline</code> (06:00
+      Europe/Dublin) asks for one run per tenant; it is stopped by default.</dd>
+      <dt>Run lifecycle</dt>
+      <dd>The webserver (or the schedule, via the daemon) creates a queued run; the daemon dequeues it and
+      asks the code location to launch it (<code>DefaultRunLauncher</code>); the run executes as a subprocess in
+      <code>dagster-code</code>. The webserver and daemon never hold warehouse credentials.</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just pipeline               # one run per tenant through the real queue; waits, prints run links
+just pipeline demo_alpha    # one tenant
+just logs dagster-code      # output of the runs themselves</code></pre>
+    <p class="where">UI at <a href="http://localhost:3000">http://localhost:3000</a>; see
+    <a href="#a-dagster">client access</a>. Where:
+    <a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>,
+    <a href="../pipelines/src/plumber/orchestrate.py"><code>orchestrate.py</code></a>,
+    <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a>,
+    <a href="../pipelines/workspace.yaml"><code>workspace.yaml</code></a>.</p>
+  </div>
+
+  <!-- Cube -->
+  <div class="card" id="t-cube">
+    <h3>Cube <small>1.6.78</small> <span class="tag sem">semantic layer</span></h3>
+    <p>Defines metrics once, by name, over the marts, and answers queries about them over a REST
+    API. It is the only way data leaves the platform: new metrics go here, not in MCP code.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>Cubes: measures, dimensions, joins</dt>
+      <dd>A cube maps to a table (<code>sql_table</code>). Measures are aggregations
+      (<code>invoiced_revenue</code> = sum of <code>net_amount</code>); dimensions are attributes to group or filter
+      by (<code>status</code>, <code>job_type</code>, the time dimension <code>issued_date</code>); joins link cubes
+      (<code>invoices</code> → <code>customers</code>, many to one). Every measure has a description and a unit in
+      <code>meta.unit</code>.</dd>
+      <dt>Views</dt>
+      <dd>Cubes are private (<code>public: false</code>). The view <code>finance</code> is the public surface: it picks
+      members from both cubes, prefixing the customer ones (<code>finance.customers_segment</code>,
+      <code>finance.customers_county</code>).</dd>
+      <dt>Security context</dt>
+      <dd>Every request carries a JWT. <code>checkAuth</code> in <a href="../semantic/cube.js"><code>cube.js</code></a>
+      verifies it (HS256, signed with <code>CUBEJS_API_SECRET</code>) and requires a <code>tenant</code> claim that
+      is a valid id with a file in <code>tenants/</code>. Anything else gets 403. The token's payload becomes
+      the security context.</dd>
+      <dt>Per-tenant compile, queue and cache</dt>
+      <dd><code>sql_table</code> uses <code>{COMPILE_CONTEXT.securityContext.tenant}_marts.fct_invoices</code>, so each
+      tenant gets its own compiled model (<code>contextToAppId</code>), its own query queue and cache
+      (<code>contextToOrchestratorId</code>), and <code>queryRewrite</code> checks the tenant again on every query.</dd>
+      <dt>REST API</dt>
+      <dd><code>/cubejs-api/v1/meta</code> lists what you can query; <code>/cubejs-api/v1/load</code> runs a query
+      written as JSON (measures, dimensions, time dimensions with granularity and date range, filters, order,
+      limit). A slow query answers <code>{"error": "Continue wait"}</code>: ask again.</dd>
+      <dt>Not used in v0</dt>
+      <dd>Pre-aggregations (so no Cube Store: cache and queue are in memory), the SQL API, and dev mode
+      (off by default; see <a href="#a-cube">client access</a>).</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just metric demo_alpha            # invoiced revenue by month, through the REST API
+just metric demo_alpha quarter    # day, week, month, quarter or year
+just cube-token demo_alpha        # a 60-minute token for your own requests</code></pre>
+    <p class="where">Where: <a href="../semantic/cube.js"><code>semantic/cube.js</code></a>,
+    <a href="../semantic/model/cubes/invoices.yml"><code>model/cubes/invoices.yml</code></a>,
+    <a href="../semantic/model/cubes/customers.yml"><code>customers.yml</code></a>,
+    <a href="../semantic/model/views/finance.yml"><code>model/views/finance.yml</code></a>,
+    <a href="../semantic/tools/token.js"><code>tools/token.js</code></a>,
+    <a href="../semantic/tools/query.js"><code>tools/query.js</code></a>.</p>
+  </div>
+
+  <!-- MCP -->
+  <div class="card" id="t-mcp">
+    <h3>MCP server <small>MCP Python SDK 2.3</small> <span class="tag serve">serving</span></h3>
+    <p>The only part AI clients talk to. A small Python server with one tool, backed by Cube. It
+    holds no database credentials and never accepts SQL.</p>
+    <h4>Core concepts</h4>
+    <dl class="concepts">
+      <dt>MCP</dt>
+      <dd>The Model Context Protocol lets an AI client discover tools on a server and call them. A tool has a
+      name, a description, an input schema (here generated from Python type hints) and, here, a structured
+      output (<code>MetricResult</code>).</dd>
+      <dt>The tool: <code>get_metric</code></dt>
+      <dd>Arguments: <code>metric</code>, optional <code>start_date</code> and <code>end_date</code>, optional
+      <code>granularity</code> (day … year) and up to 3 <code>group_by</code> dimensions. It returns rows, the total
+      for the whole range (a second query), the unit and a <code>truncated</code> flag (over 1,000 rows). It is
+      marked read-only and idempotent.</dd>
+      <dt>Catalogue</dt>
+      <dd>Metric and dimension names are checked against Cube's <code>/meta</code> (public views only; cached for
+      60 seconds) before any query runs. The tool's description, which lists the metrics, is read from Cube
+      when the server starts.</dd>
+      <dt>Tenant binding</dt>
+      <dd>The server answers for one tenant, <code>MCP_TENANT</code>. Each request to Cube carries a fresh
+      5-minute token for that tenant. The tool has no tenant parameter.</dd>
+      <dt>Transport</dt>
+      <dd>Streamable HTTP at <code>/mcp</code>, stateless (no session state between requests), plus
+      <code>/health</code>. DNS-rebinding protection only accepts Host and Origin headers listed in
+      <code>MCP_ALLOWED_HOSTS</code> (<code>localhost</code>, <code>127.0.0.1</code>, and <code>mcp</code> for the smoke test).</dd>
+    </dl>
+    <h4>How to use it</h4>
+<pre><code>just mcp-check              # a real MCP client in the container asks for the metric
+just mcp-check month        # by month instead of quarter</code></pre>
+    <p class="where">Connecting a client: <a href="#a-mcp">client access</a>. Where:
+    <a href="../serving/src/plumber_mcp/server.py"><code>server.py</code></a>,
+    <a href="../serving/src/plumber_mcp/cube.py"><code>cube.py</code></a>,
+    <a href="../serving/src/plumber_mcp/config.py"><code>config.py</code></a>,
+    <a href="../serving/src/plumber_mcp/check.py"><code>check.py</code></a>.</p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section id="access">
+  <h2>4. Client access</h2>
+  <p>Every endpoint listens on <code>127.0.0.1</code> only. Passwords and the Cube secret are in
+  <code>.env</code>; this page never repeats their values.</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Service</th><th>Address</th><th>Credentials</th><th>Use it for</th></tr></thead>
+    <tbody>
+      <tr><td>Postgres</td><td><code>127.0.0.1:5432</code>, databases <code>warehouse</code>, <code>dagster</code></td><td>a role and its password from <code>.env</code></td><td>inspecting data while you develop</td></tr>
+      <tr><td>Cube</td><td><code>http://localhost:4000/cubejs-api/v1</code></td><td>JWT with a <code>tenant</code> claim</td><td>metric queries from scripts, apps, BI</td></tr>
+      <tr><td>Dagster</td><td><code>http://localhost:3000</code></td><td>none</td><td>running and watching pipelines</td></tr>
+      <tr><td>MCP</td><td><code>http://localhost:8000/mcp</code></td><td>none; local Host and Origin only</td><td>AI clients</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3 id="a-postgres">Postgres</h3>
+  <p>The quickest way in is <code>just psql</code>: psql inside the container as the superuser, no password
+  needed. <code>just psql dagster</code> opens Dagster's database.</p>
+  <p>From a tool on the host (psql, DBeaver, a notebook), connect to host <code>127.0.0.1</code>, port
+  <code>5432</code> (or <code>POSTGRES_PORT</code>), database <code>warehouse</code>, as one of these roles:</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Role</th><th>Password in <code>.env</code></th><th>Can</th><th>Use it when</th></tr></thead>
+    <tbody>
+      <tr><td><code>cube_reader</code></td><td><code>CUBE_DB_PASSWORD</code></td><td>connect to <code>warehouse</code>; read <code>*_marts</code> only</td><td>browsing modelled data safely</td></tr>
+      <tr><td><code>plumber</code></td><td><code>PLUMBER_DB_PASSWORD</code></td><td>read and write everything in <code>warehouse</code></td><td>debugging loads and models (it can change data)</td></tr>
+      <tr><td><code>dagster</code></td><td><code>DAGSTER_DB_PASSWORD</code></td><td>the <code>dagster</code> database only</td><td>rarely; Dagster manages it</td></tr>
+      <tr><td><code>postgres</code></td><td><code>POSTGRES_PASSWORD</code></td><td>everything</td><td>admin only</td></tr>
+    </tbody>
+  </table>
+  </div>
+<pre><code>psql "host=127.0.0.1 port=5432 dbname=warehouse user=cube_reader"    # prompts for the password
+
+-- a tenant's schemas
+\dn demo_alpha_*
+-- the metric's source table
+select invoice_status, sum(net_amount) from demo_alpha_marts.fct_invoices group by 1;
+-- dlt's load history (as plumber or postgres)
+select load_id, status, inserted_at from demo_alpha_raw._dlt_loads order by inserted_at desc limit 5;</code></pre>
+  <p>Checked: as <code>cube_reader</code>, reading <code>demo_alpha_raw</code> fails with "permission denied" and
+  connecting to the <code>dagster</code> database is refused.</p>
+  <div class="note">Direct SQL is for development. Apps and AI clients should get figures through Cube, so
+  every consumer sees the same metric definitions.</div>
+
+  <h3 id="a-cube">Cube</h3>
+  <p>Base URL <code>http://localhost:4000/cubejs-api/v1</code>. Each request needs an <code>Authorization</code>
+  header holding a token (a <code>Bearer </code> prefix also works). <code>just cube-token &lt;tenant&gt;</code>
+  prints a 60-minute token signed with <code>CUBE_API_SECRET</code>. A missing, badly signed or expired token,
+  or one whose tenant isn't in <code>tenants/</code>, gets 403.</p>
+  <h4>From PowerShell</h4>
+<pre><code>$token = (just cube-token demo_alpha | Out-String).Trim()
+
+# What can I ask for?
+(Invoke-RestMethod http://localhost:4000/cubejs-api/v1/meta -Headers @{ Authorization = $token }).cubes
+
+# Invoiced revenue by quarter for the first half of 2026
+$body = @{ query = @{
+  measures       = @('finance.invoiced_revenue')
+  timeDimensions = @(@{ dimension = 'finance.issued_date'; granularity = 'quarter'; dateRange = @('2026-01-01', '2026-06-30') })
+} } | ConvertTo-Json -Depth 6
+(Invoke-RestMethod -Method Post http://localhost:4000/cubejs-api/v1/load -Headers @{ Authorization = $token } `
+  -ContentType 'application/json' -Body $body).data</code></pre>
+  <p>If the answer is <code>error: Continue wait</code>, send the same request again.</p>
+  <h4>What you can query</h4>
+  <table>
+    <thead><tr><th>Member</th><th>Kind</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td><code>finance.invoiced_revenue</code></td><td>measure</td><td>sum of invoice net amounts, EUR, by issue date</td></tr>
+      <tr><td><code>finance.issued_date</code></td><td>time dimension</td><td>use in <code>timeDimensions</code> with <code>granularity</code> and <code>dateRange</code></td></tr>
+      <tr><td><code>finance.status</code></td><td>dimension</td><td>sent, paid or overdue</td></tr>
+      <tr><td><code>finance.job_type</code></td><td>dimension</td><td>e.g. boiler_service, rewire</td></tr>
+      <tr><td><code>finance.customers_segment</code></td><td>dimension</td><td>residential or commercial</td></tr>
+      <tr><td><code>finance.customers_county</code></td><td>dimension</td><td>customer's county</td></tr>
+    </tbody>
+  </table>
+  <div class="note warn"><b>Playground.</b> Setting <code>CUBE_DEV_MODE=true</code> in <code>.env</code> and running
+  <code>just up</code> serves Cube's Playground at <a href="http://localhost:4000">http://localhost:4000</a>, for working
+  on the model. Dev mode also shows the private cubes to every client, so switch it off afterwards. Using
+  the Playground with Plumber's token check (it needs a <code>tenant</code> in the security context) wasn't
+  tried in v0.</div>
+  <p>Cube's SQL API, which lets BI tools connect as if Cube were Postgres, is off in v0.</p>
+
+  <h3 id="a-dagster">Dagster</h3>
+  <p>Open <a href="http://localhost:3000">http://localhost:3000</a>. There is no login; the port is only
+  reachable from this machine. The main pages:</p>
+  <table>
+    <thead><tr><th>Page</th><th>What's there</th></tr></thead>
+    <tbody>
+      <tr><td>Overview</td><td>timeline of recent runs</td></tr>
+      <tr><td>Runs</td><td>every run, with per-step logs and the dlt and dbt output</td></tr>
+      <tr><td>Catalog</td><td>the assets (<code>dummy/*</code> and one per dbt model) and which tenant partitions are materialised</td></tr>
+      <tr><td>Lineage</td><td>the graph from <code>dummy/*</code> through staging and intermediate to the marts</td></tr>
+      <tr><td>Jobs</td><td>job <code>pipeline</code>; launch it for one tenant (partition) or several (a backfill)</td></tr>
+      <tr><td>Automation</td><td>schedule <code>daily_pipeline</code>; off until you turn it on</td></tr>
+      <tr><td>Deployment</td><td>code location <code>plumber</code> (reload it here after adding a tenant) and daemon health</td></tr>
+    </tbody>
+  </table>
+  <p>From the command line, <code>just pipeline</code> submits one run per tenant through the GraphQL API,
+  waits, and prints a link to each run. The GraphQL API is at
+  <a href="http://localhost:3000/graphql">http://localhost:3000/graphql</a> (it also serves an in-browser
+  query editor):</p>
+<pre><code>Invoke-RestMethod -Method Post http://localhost:3000/graphql -ContentType 'application/json' `
+  -Body '{"query": "{ version }"}'</code></pre>
+
+  <h3 id="a-mcp">MCP</h3>
+  <p>The endpoint is <code>http://localhost:8000/mcp</code> (streamable HTTP). To add it to Claude Code:</p>
+<pre><code>claude mcp add --transport http plumber http://localhost:8000/mcp</code></pre>
+  <p>Then ask, for example, "What was invoiced revenue by quarter in 2026?". The client sees one tool,
+  <code>get_metric</code>, and the answer always belongs to <code>MCP_TENANT</code> (<code>demo_alpha</code> by default).
+  To serve another tenant, change <code>MCP_TENANT</code> in <code>.env</code> and run <code>just up</code>; one
+  server serves one tenant. <code>just mcp-check</code> runs a real MCP client against the server from inside
+  its container.</p>
+  <p>Requests must use <code>localhost</code> or <code>127.0.0.1</code>: other Host or Origin headers are refused,
+  which stops web pages from reaching the server through DNS rebinding. There is no client authentication
+  in v0.</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="config">
+  <h2>5. Configuration</h2>
+
+  <h3 id="c-layers">How it fits together</h3>
+  <ol class="layers">
+    <li><span class="n">1</span><div><b><a href="../.env.example"><code>.env</code></a></b>: secrets, host ports,
+      the MCP tenant and the tenants folder. Git-ignored. <code>just up</code> creates it from
+      <code>.env.example</code> and adds any variables it lacks.</div></li>
+    <li><span class="n">2</span><div><b><a href="../compose.yaml"><code>compose.yaml</code></a></b> reads
+      <code>.env</code> and sets each service's environment, ports and mounts. A service gets a secret only if it
+      needs it.</div></li>
+    <li><span class="n">3</span><div><b>Tool config files</b>, baked into the images, read their values from
+      that environment: <code>dagster.yaml</code>, <code>workspace.yaml</code>, <code>dbt_project.yml</code>,
+      <code>profiles.yml</code>, <code>cube.js</code>.</div></li>
+    <li><span class="n">4</span><div><b>Tenant files</b>, <code>tenants/&lt;id&gt;.yaml</code>, mounted read-only and
+      read at run time by the pipelines and by Cube.</div></li>
+    <li><span class="n">5</span><div><b>Code and models</b>: the dlt source, dbt models, Cube data model and
+      MCP tool.</div></li>
+  </ol>
+
+  <h3 id="c-env">.env variables</h3>
+  <p>Every variable, with its safe development default from <a href="../.env.example"><code>.env.example</code></a>.
+  Change every password before running this anywhere shared.</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Variable</th><th>Default</th><th>Passed to</th><th>Used for</th></tr></thead>
+    <tbody>
+      <tr><td><code>POSTGRES_PASSWORD</code></td><td>dev value</td><td><code>postgres</code></td><td>superuser password</td></tr>
+      <tr><td><code>PLUMBER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>dagster-code</code>, <code>pipelines</code>, <code>smoke</code></td><td>role <code>plumber</code>; becomes <code>WAREHOUSE_PASSWORD</code> and <code>DBT_ENV_SECRET_WAREHOUSE_PASSWORD</code></td></tr>
+      <tr><td><code>DAGSTER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), all three Dagster services</td><td>role <code>dagster</code>; becomes <code>DAGSTER_PG_PASSWORD</code>, read by <code>dagster.yaml</code></td></tr>
+      <tr><td><code>CUBE_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>cube</code></td><td>role <code>cube_reader</code>; becomes <code>CUBEJS_DB_PASS</code></td></tr>
+      <tr><td><code>CUBE_API_SECRET</code></td><td>dev value (32+ characters)</td><td><code>cube</code>, <code>mcp</code>, <code>smoke</code></td><td>signs and verifies Cube tokens; whoever has it can query any tenant</td></tr>
+      <tr><td><code>CUBE_DEV_MODE</code></td><td><code>false</code></td><td><code>cube</code></td><td><code>true</code> turns on the Playground (and shows private cubes)</td></tr>
+      <tr><td><code>MCP_TENANT</code></td><td><code>demo_alpha</code></td><td><code>mcp</code>, <code>smoke</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>)</td></tr>
+      <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code></td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>smoke</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder for real clients</td></tr>
+      <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>
+      <tr><td><code>DAGSTER_PORT</code></td><td><code>3000</code></td><td>port mapping, <code>dagster-code</code></td><td>host port for the UI; also the run links <code>just pipeline</code> prints</td></tr>
+      <tr><td><code>CUBE_PORT</code></td><td><code>4000</code></td><td>port mapping</td><td>host port for Cube's REST API</td></tr>
+      <tr><td><code>MCP_PORT</code></td><td><code>8000</code></td><td>port mapping</td><td>host port for the MCP endpoint</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="note warn">Role passwords are set when Postgres first starts. Changing <code>PLUMBER_DB_PASSWORD</code>,
+  <code>DAGSTER_DB_PASSWORD</code> or <code>CUBE_DB_PASSWORD</code> later also needs
+  <code>ALTER ROLE &lt;role&gt; PASSWORD '…'</code> in <code>just psql</code>, or a fresh volume
+  (<code>just nuke</code>, which deletes all data).</div>
+
+  <h3 id="c-fixed">Fixed settings</h3>
+  <p>Some settings aren't meant to vary between machines, so they live in <code>compose.yaml</code> or a
+  Dockerfile rather than <code>.env</code>:</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Setting</th><th>Value</th><th>Set in</th></tr></thead>
+    <tbody>
+      <tr><td><code>WAREHOUSE_HOST</code>, <code>_PORT</code>, <code>_DB</code>, <code>_USER</code></td><td><code>postgres</code>, 5432, <code>warehouse</code>, <code>plumber</code></td><td><code>x-warehouse-env</code> in <a href="../compose.yaml"><code>compose.yaml</code></a> (dlt and dbt)</td></tr>
+      <tr><td><code>CUBEJS_DB_*</code></td><td>Postgres <code>warehouse</code> as <code>cube_reader</code></td><td><code>cube</code> service</td></tr>
+      <tr><td><code>CUBEJS_CACHE_AND_QUEUE_DRIVER</code></td><td><code>memory</code> (no Cube Store)</td><td><code>cube</code> service</td></tr>
+      <tr><td><code>CUBE_API_URL</code></td><td><code>http://cube:4000/cubejs-api/v1</code></td><td><code>mcp</code> and <code>smoke</code> services</td></tr>
+      <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td><code>localhost:*,127.0.0.1:*,mcp:*</code></td><td><code>mcp</code> service</td></tr>
+      <tr><td><code>PLUMBER_TENANTS_DIR</code></td><td><code>/opt/plumber/tenants</code> (Cube: <code>/cube/tenants</code>)</td><td>services that read tenant files</td></tr>
+      <tr><td><code>DAGSTER_WEBSERVER_HOST</code>, <code>_PORT</code></td><td><code>dagster-webserver</code>, 3000</td><td><code>dagster-code</code> (for <code>just pipeline</code>)</td></tr>
+      <tr><td><code>DAGSTER_HOME</code>, <code>DBT_PROJECT_DIR</code>, <code>DBT_PROFILES_DIR</code></td><td><code>/opt/dagster/home</code>, <code>/opt/plumber/transform</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
+      <tr><td>Telemetry</td><td>off for dlt, dbt, Dagster and Cube</td><td>Dockerfile, <code>dagster.yaml</code>, <code>dbt_project.yml</code>, <code>cube</code> service</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3 id="c-files">Configuration files</h3>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>File</th><th>Read by</th><th>What it controls</th></tr></thead>
+    <tbody>
+      <tr><td><a href="../compose.yaml"><code>compose.yaml</code></a></td><td>Docker Compose</td><td>services, images, environment, ports, volumes, health checks, profiles</td></tr>
+      <tr><td><a href="../justfile"><code>justfile</code></a></td><td>just</td><td>task names; creating and topping up <code>.env</code></td></tr>
+      <tr><td><a href="../.env.example"><code>.env.example</code></a></td><td>you, <code>just up</code></td><td>every variable, with safe development values</td></tr>
+      <tr><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/init/01-init.sql</code></a></td><td>Postgres, first start only</td><td>roles, databases, the first grants</td></tr>
+      <tr><td><a href="../tenants/demo_alpha.yaml"><code>tenants/&lt;id&gt;.yaml</code></a></td><td>pipelines, Dagster, Cube</td><td>which tenants exist, their sources and settings (<a href="../tenants/README.md">format</a>)</td></tr>
+      <tr><td><a href="../pipelines/dagster.yaml"><code>pipelines/dagster.yaml</code></a></td><td>Dagster (all three services)</td><td>storage, run queue, run launcher, logs, telemetry</td></tr>
+      <tr><td><a href="../pipelines/workspace.yaml"><code>pipelines/workspace.yaml</code></a></td><td>webserver, daemon</td><td>where the code location is (<code>dagster-code:4266</code>)</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/definitions.py"><code>pipelines/src/plumber/definitions.py</code></a></td><td>dagster-code</td><td>assets, partitions, job, schedule (time and timezone)</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/tenants.py"><code>pipelines/src/plumber/tenants.py</code></a></td><td>pipelines</td><td>tenant file schema and validation</td></tr>
+      <tr><td><a href="../pipelines/pyproject.toml"><code>pipelines/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for dlt, dbt and Dagster</td></tr>
+      <tr><td><a href="../transform/dbt_project.yml"><code>transform/dbt_project.yml</code></a></td><td>dbt</td><td>layers, materialisations, grants, hooks</td></tr>
+      <tr><td><a href="../transform/profiles.yml"><code>transform/profiles.yml</code></a></td><td>dbt</td><td>warehouse connection, from environment variables</td></tr>
+      <tr><td><a href="../transform/macros/generate_schema_name.sql"><code>transform/macros/generate_schema_name.sql</code></a></td><td>dbt</td><td><code>&lt;tenant&gt;_&lt;layer&gt;</code> schema names; tenant validation</td></tr>
+      <tr><td><a href="../semantic/cube.js"><code>semantic/cube.js</code></a></td><td>Cube</td><td>token check, tenant to model, queue and cache</td></tr>
+      <tr><td><a href="../semantic/model/cubes/invoices.yml"><code>semantic/model/</code></a></td><td>Cube</td><td>cubes, measures, dimensions, joins, views</td></tr>
+      <tr><td><a href="../serving/src/plumber_mcp/config.py"><code>serving/src/plumber_mcp/config.py</code></a></td><td>mcp</td><td>reads and validates the MCP server's environment</td></tr>
+      <tr><td><a href="../serving/pyproject.toml"><code>serving/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for the MCP server</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3 id="c-tenant">Tenants</h3>
+  <p>A tenant is one YAML file, named after its id:</p>
+<pre><code>id: demo_alpha              # ^[a-z][a-z0-9_]{1,30}$, not starting with pg_; must match the file name
+name: Demo Alpha (fictional)
+timezone: Europe/Dublin     # IANA name
+currency: EUR               # ISO 4217, default EUR
+sources:
+  dummy:                    # fake data for a fictional trades business
+    seed: 1                 # same seed, same data
+    customers: 60
+    start_date: 2025-01-01
+    end_date: 2026-10-31</code></pre>
+  <p>Unknown keys are rejected; <code>just tenants</code> validates every file. Only <code>demo_*.yaml</code> files
+  belong in this public repo; real client configs live elsewhere, with <code>TENANTS_DIR</code> pointing at them.
+  Secrets never go in tenant files.</p>
+  <h4>How the tenant id travels through the stack</h4>
+  <p>The id becomes part of SQL identifiers, so the same rule is checked at every boundary.</p>
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>Step</th><th>Where</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>Config</td><td><a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a></td><td>file loaded and validated; file name must equal the id</td></tr>
+      <tr><td>Orchestration</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a></td><td>the id is a Dagster partition key</td></tr>
+      <tr><td>Ingestion</td><td><a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td>dlt dataset <code>&lt;id&gt;_raw</code>, pipeline <code>&lt;id&gt;_dummy</code></td></tr>
+      <tr><td>Modelling</td><td><a href="../transform/macros/generate_schema_name.sql"><code>generate_schema_name.sql</code></a></td><td>dbt var <code>tenant</code>, checked again, becomes <code>&lt;id&gt;_staging</code>, <code>_intermediate</code>, <code>_marts</code></td></tr>
+      <tr><td>Semantic layer</td><td><a href="../semantic/cube.js"><code>cube.js</code></a>, <a href="../semantic/model/cubes/invoices.yml"><code>invoices.yml</code></a></td><td>JWT claim <code>tenant</code>, checked again (and must have a file), picks <code>&lt;id&gt;_marts</code></td></tr>
+      <tr><td>Serving</td><td><a href="../serving/src/plumber_mcp/config.py"><code>config.py</code></a></td><td><code>MCP_TENANT</code>, checked again, goes into every Cube token</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3 id="c-changes">Common changes</h3>
+  <h4>Add a tenant</h4>
+  <ol class="steps">
+    <li>Create <code>&lt;id&gt;.yaml</code> in the tenants folder (in this repo only for <code>demo_*</code> tenants) and run <code>just tenants</code>.</li>
+    <li>Reload the <code>plumber</code> code location (Dagster UI → Deployment) so the new partition appears. Not yet exercised in v0.</li>
+    <li><code>just pipeline &lt;id&gt;</code>. Cube accepts the tenant as soon as the file exists.</li>
+    <li>To serve it over MCP, set <code>MCP_TENANT=&lt;id&gt;</code> and <code>just up</code>.</li>
+  </ol>
+  <h4>Add a metric</h4>
+  <ol class="steps">
+    <li>Add a measure to a cube in <a href="../semantic/model/cubes/invoices.yml"><code>semantic/model/cubes/</code></a>,
+      with a <code>description</code> and <code>meta.unit</code>. If it needs a new column, add it to a mart first.</li>
+    <li>Include it in a view in <a href="../semantic/model/views/finance.yml"><code>semantic/model/views/</code></a>.</li>
+    <li><code>just up</code> (the model is baked into the image), then <code>docker compose restart mcp</code> so the
+      tool description lists the new metric.</li>
+    <li>Extend the smoke test (<a href="../scripts/smoke/smoke_test.py"><code>smoke_test.py</code></a>) to check it.</li>
+  </ol>
+  <h4>Add a source (v0)</h4>
+  <p>Today a new source touches code as well as config: a dlt source in
+  <a href="../pipelines/src/plumber/sources/dummy.py"><code>pipelines/src/plumber/sources/</code></a>, a settings model in
+  <a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a>, a call in
+  <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a>, an asset in
+  <a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, then staging models under
+  <code>transform/models/staging/&lt;source&gt;/</code> and on up to marts and Cube. Getting this down to config and
+  models alone is a goal of v0.1.</p>
+  <h4>Change a port or password</h4>
+  <p>Edit <code>.env</code> and run <code>just up</code>. For database role passwords, also run <code>ALTER ROLE</code>
+  (see the note under <a href="#c-env">.env variables</a>).</p>
+</section>
+
+<!-- ============================================================ -->
+<section id="security">
+  <h2>6. Security and v0 limits</h2>
+  <ul>
+    <li>Only the MCP server faces AI clients. It holds no database credentials, only calls Cube, is bound
+      to one tenant, and its tool takes no tenant and no SQL.</li>
+    <li>Cube reads <code>&lt;tenant&gt;_marts</code> as <code>cube_reader</code> and takes the tenant only from a
+      signed token; a query can't name a tenant.</li>
+    <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code> and the one-off <code>pipelines</code>
+      service hold its password; the Dagster webserver and daemon don't.</li>
+    <li>Every port is bound to <code>127.0.0.1</code>. Nothing uses TLS, and the Dagster UI and the MCP endpoint
+      have no login: fine on a laptop, not for hosting.</li>
+    <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube and the MCP server get it.
+      Per-client keys or an identity provider come with hosting (<a href="adr/0009-semantic-layer-cube.md">ADR 0009</a>,
+      <a href="adr/0010-serving-mcp.md">ADR 0010</a>).</li>
+  </ul>
+</section>
+
+<footer>
+  Describes Plumber v0 as of 26 November 2026. Shorter text version:
+  <a href="architecture.md"><code>docs/architecture.md</code></a>. Decisions:
+  <a href="adr/"><code>docs/adr/</code></a>. When the code and this page disagree, the code is right; please
+  fix the page.
+</footer>
+</main>
+</div>
+</body>
+</html>

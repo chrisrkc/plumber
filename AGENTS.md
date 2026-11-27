@@ -35,7 +35,7 @@ v0 (the plumbing, dummy data only) is complete: all checkpoints below are built 
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
 | `scripts/smoke/` | Whole-stack smoke test (own image; shares no code with the services). |
-| `docs/` | `architecture.md` and decision records in `adr/`. |
+| `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change) and decision records in `adr/`. |
 
 ## Commands
 
