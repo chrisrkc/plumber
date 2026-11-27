@@ -1,9 +1,23 @@
+# What: Properties and generic data tests for the three dummy staging models.
+# Why: Every model's keys are tested (AGENTS.md, dbt layers). Staging is the first point where
+#   types are fixed, so this is where values and links between tables are checked: accepted
+#   values pin the status/segment vocabularies that intermediate, marts and Cube depend on, and
+#   relationships catch orphan rows that the intermediate inner joins would otherwise silently
+#   drop (docs/adr/0007-modelling-dbt.md, Tests).
+# Component: dbt; the tests run in the same `dbt build` as the models (Dagster's dbt_models asset
+#   in dagster-code, or `just dbt` in the pipelines container). Tests write nothing; their
+#   schema would be <tenant>_audit (dbt_project.yml, data_tests).
+# Used by: dbt, when building/testing the models below; `just dbt <tenant> test --select staging`.
+# Uses: the models stg_dummy__customers, stg_dummy__jobs, stg_dummy__invoices (same folder).
+#   The value lists mirror what pipelines/src/plumber/sources/dummy.py generates.
 models:
   - name: stg_dummy__customers
     description: One row per customer. Renamed and cast from the raw table, nothing else.
     columns:
       - name: customer_id
         data_tests: [unique, not_null]
+      # Becomes customer_segment / dim_customers.segment and the Cube dimension
+      # finance.customers_segment; Cube's description lists the same two values.
       - name: segment
         data_tests:
           - accepted_values:
@@ -15,6 +29,8 @@ models:
     columns:
       - name: job_id
         data_tests: [unique, not_null]
+      # Every job must belong to a known customer, or int_invoices_joined_to_jobs (inner join)
+      # would drop its invoices.
       - name: customer_id
         data_tests:
           - not_null
@@ -22,6 +38,8 @@ models:
               arguments:
                 to: ref('stg_dummy__customers')
                 field: customer_id
+      # Raw `status`, renamed so it can't be confused with invoice_status after joins.
+      # Only completed jobs get invoices in the dummy data.
       - name: job_status
         data_tests:
           - accepted_values:
@@ -33,6 +51,7 @@ models:
     columns:
       - name: invoice_id
         data_tests: [unique, not_null]
+      # Every invoice must point at a known job; same reason as jobs.customer_id above.
       - name: job_id
         data_tests:
           - not_null
@@ -40,10 +59,13 @@ models:
               arguments:
                 to: ref('stg_dummy__jobs')
                 field: job_id
+      # Raw `status`. is_paid in the intermediate model is invoice_status = 'paid', and Cube's
+      # finance.status dimension exposes these values.
       - name: invoice_status
         data_tests:
           - accepted_values:
               arguments:
                 values: [sent, paid, overdue]
+      # The amount behind the invoiced_revenue metric (Cube sums fct_invoices.net_amount).
       - name: net_amount
         data_tests: [not_null]

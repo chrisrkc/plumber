@@ -5,20 +5,51 @@
 // else gets 403 before a model is compiled or a query runs. The token's payload becomes
 // the security context; `tenant` picks the schema the data model reads (model/cubes/).
 // Each tenant gets its own compiled model and its own query queue and cache.
+//
+// What: Cube's configuration file. It decides who may query (checkAuth) and keeps every
+//   tenant's compiled model, query queue and cache apart.
+// Why: Plumber is multi-tenant and the semantic layer must never let one tenant's request
+//   read another tenant's data. The tenant is taken only from a signed token, never from the
+//   query itself (ADR 0009, docs/adr/0009-semantic-layer-cube.md; tenancy in ADR 0005).
+// Component: the `cube` container. Copied to /cube/conf/cube.js at image build time
+//   (semantic/Dockerfile); Cube loads it at startup and calls these hooks on every request.
+// Used by: semantic/Dockerfile (COPY). Every client of Cube's REST API goes through it:
+//   the MCP server (serving/src/plumber_mcp/cube.py), `just metric` (semantic/tools/query.js),
+//   tokens from `just cube-token` (semantic/tools/token.js) and the smoke test
+//   (scripts/smoke/smoke_test.py, which also checks that bad tokens get 403).
+// Uses: env vars CUBEJS_API_SECRET (compose.yaml sets it from CUBE_API_SECRET in .env) and
+//   PLUMBER_TENANTS_DIR (compose.yaml mounts the tenants folder read-only at /cube/tenants);
+//   the tenant YAML files there (only their file names are read); the data model in
+//   model/cubes/*.yml, which reads `securityContext.tenant` to pick `<tenant>_marts`; the
+//   node modules jsonwebtoken and @cubejs-backend/api-gateway that ship in the Cube image.
+//
+// Request flow: checkAuth (verify token, check tenant) -> contextToAppId (pick the tenant's
+// compiled model) -> queryRewrite (re-check tenant) -> contextToOrchestratorId (pick the
+// tenant's queue and cache) -> SQL against `<tenant>_marts` as the read-only cube_reader role.
 
 const fs = require('fs');
 const path = require('path');
 const jwt = require('jsonwebtoken');
+// Cube's own error type: throwing it from a hook makes the API answer with that HTTP status
+// (403 here) instead of a generic 500.
 const { CubejsHandlerError } = require('@cubejs-backend/api-gateway');
 
 // Same rule as pipelines/src/plumber/tenants.py and the dbt schema macro.
+// (Also serving/src/plumber_mcp/config.py and the smoke test. The tenant id ends up inside a
+// schema name in SQL, so this pattern is what keeps it a safe identifier.)
+// pipelines/tests/test_tenant_id_rule.py checks this copy matches tenants.py (`just test`).
 const TENANT_ID = /^[a-z][a-z0-9_]{1,30}$/;
+// compose.yaml sets PLUMBER_TENANTS_DIR=/cube/tenants and mounts ${TENANTS_DIR} there
+// read-only; the fallback is the same path.
 const TENANTS_DIR = process.env.PLUMBER_TENANTS_DIR || '/cube/tenants';
 
 function forbidden(message) {
   return new CubejsHandlerError(403, 'Forbidden', message);
 }
 
+// Tenant ids that have a config file (<id>.yaml) in the mounted tenants folder. Only the file
+// names matter here; the contents are for the pipelines. The folder is read on every call, so
+// adding or removing a tenant file takes effect without restarting Cube.
 function knownTenants() {
   return fs.readdirSync(TENANTS_DIR)
     .filter((name) => name.endsWith('.yaml'))
@@ -26,6 +57,10 @@ function knownTenants() {
     .filter((name) => TENANT_ID.test(name));
 }
 
+// The single gate every hook below goes through: returns the tenant from a security context
+// or throws 403. A tenant must (1) be a string, (2) match TENANT_ID, (3) not start with
+// `pg_` (Postgres reserves that schema prefix; the pipelines reject it too) and (4) have a
+// tenant config file. So a validly signed token for a made-up tenant still gets nothing.
 function tenantOf(securityContext) {
   const tenant = securityContext && securityContext.tenant;
   if (typeof tenant !== 'string' || !TENANT_ID.test(tenant) || tenant.startsWith('pg_')) {
@@ -38,29 +73,47 @@ function tenantOf(securityContext) {
 }
 
 module.exports = {
+  // Runs for every REST API request. `auth` is the Authorization header value; the clients
+  // in this repo send the bare JWT. Replacing Cube's default check lets us insist on HS256
+  // and on a valid tenant claim.
   checkAuth: (req, auth) => {
     if (!auth) {
       throw forbidden("Authorization header isn't set");
     }
     let payload;
     try {
+      // Only HS256 is accepted, matching how every token in this repo is signed. jwt.verify
+      // also rejects an expired token (`exp` claim), which is how the short lifetimes chosen
+      // by the MCP server (5 minutes) and the tools/ scripts are enforced.
       payload = jwt.verify(auth, process.env.CUBEJS_API_SECRET, { algorithms: ['HS256'] });
     } catch (error) {
+      // One generic message for every failure (bad signature, expired, malformed); the
+      // reason is not echoed back to the caller.
       throw forbidden('Invalid token');
     }
     tenantOf(payload);
+    // The whole payload becomes the security context. The data model reads
+    // COMPILE_CONTEXT.securityContext.tenant from it (model/cubes/*.yml).
     req.securityContext = payload;
   },
 
   // Separate compiled data model per tenant (sql_table depends on the tenant).
+  // Without this, Cube could reuse one tenant's compiled model (and so its schema name) for
+  // another tenant's request.
   contextToAppId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
   // Separate query queue and cache per tenant.
+  // So a cached result for one tenant is never served to another. In v0 the cache and queue
+  // live in memory (CUBEJS_CACHE_AND_QUEUE_DRIVER=memory in compose.yaml; no Cube Store).
   contextToOrchestratorId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
   // Belt and braces: every query re-checks the tenant.
+  // The query is returned unchanged: tenant filtering is done by the schema in sql_table,
+  // not by adding filters here.
   queryRewrite: (query, { securityContext }) => {
     tenantOf(securityContext);
     return query;
   },
   // Contexts for background refreshes (none run in v0: there are no pre-aggregations).
+  // One security context per known tenant, so a future refresh worker would compile and
+  // refresh each tenant's model separately.
   scheduledRefreshContexts: () => knownTenants().map((tenant) => ({ securityContext: { tenant } })),
 };

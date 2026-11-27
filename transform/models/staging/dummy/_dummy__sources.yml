@@ -1,22 +1,45 @@
+# What: Declares the dbt source `dummy`: the three raw tables dlt loads into <tenant>_raw
+#   (dummy_customers, dummy_jobs, dummy_invoices), with key tests on each.
+# Why: Models read raw data only through source('dummy', '<table>'), never by hard-coded schema,
+#   so the tenant var picks the right raw schema and dbt (and Dagster) know the lineage from raw
+#   to staging. Testing the keys here checks dlt's load itself, separately from the models
+#   (docs/adr/0007-modelling-dbt.md; raw table naming in AGENTS.md and
+#   docs/adr/0006-ingestion-dlt.md).
+# Component: dbt, in the dagster-code container (Dagster runs) or the pipelines container
+#   (`just dbt`). The tables themselves are written by dlt (plumber.ingest, the ingest_dummy
+#   Dagster asset or `just ingest`) with merge on these primary keys, so reruns don't duplicate.
+#   In Dagster, the source tables are the assets dummy/customers, dummy/jobs and dummy/invoices:
+#   definitions.py gives ingest_dummy the same keys, so dbt's staging models depend on them.
+# Used by: stg_dummy__customers.sql, stg_dummy__jobs.sql, stg_dummy__invoices.sql (one each),
+#   and tests/assert_fct_invoices_reconcile_to_source.sql (source('dummy', 'invoices')).
+# Uses: var('tenant'). Table and column names come from pipelines/src/plumber/sources/dummy.py
+#   (SOURCE_NAME, TABLES, *_COLUMNS); change them there and here together.
 sources:
   - name: dummy
     description: Fake trades-business data loaded by dlt (pipelines/src/plumber/sources/dummy.py).
     # Property files can't call project macros; the tenant is validated by
     # generate_schema_name, which runs for every model at parse time.
+    # e.g. demo_alpha_raw. dlt's own _dlt_* tables live there too; they aren't declared here.
     schema: "{{ var('tenant') }}_raw"
     tables:
+      # `name` is the short name used in source() calls and in the Dagster asset key
+      # (dummy/customers); `identifier` is the real table, named <source>_<table> so tables
+      # from several sources can share <tenant>_raw.
       - name: customers
         identifier: dummy_customers
         columns:
+          # The dlt merge key: unique + not_null proves the merge didn't duplicate rows.
           - name: customer_id
             data_tests: [unique, not_null]
       - name: jobs
         identifier: dummy_jobs
         columns:
+          # dlt merge key for jobs.
           - name: job_id
             data_tests: [unique, not_null]
       - name: invoices
         identifier: dummy_invoices
         columns:
+          # dlt merge key for invoices.
           - name: invoice_id
             data_tests: [unique, not_null]

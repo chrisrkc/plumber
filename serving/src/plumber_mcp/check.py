@@ -4,6 +4,21 @@
 
 Lists the tools, checks `get_metric` offers no way to pick a tenant, asks for the first
 metric by period, and checks an unknown metric is refused. Exits non-zero on any failure.
+
+What: A small MCP client that exercises the running server the way an AI client would and
+    prints the metric by period with its total.
+Why: Proves the whole serving path (MCP transport -> get_metric -> Cube -> marts) works and
+    keeps its promises (one tool, no tenant parameter, unknown names refused) without an AI
+    client. ADR 0010; listed in serving/README.md.
+Component: runs inside the `mcp` container, on demand. It is installed with the server
+    (same image), so no client needs to be installed on the host.
+Used by: serving/pyproject.toml ([project.scripts] plumber-mcp-check =
+    plumber_mcp.check:main); the justfile recipe `mcp-check`
+    (`docker compose exec mcp plumber-mcp-check --granularity <g>`). scripts/smoke/smoke_test.py
+    runs similar checks with its own code (it shares no code with the services).
+Uses: the server's MCP endpoint (default http://localhost:8000/mcp, i.e. the server in the same
+    container); the `mcp` SDK's Client; the tool description format written by
+    server.describe_tool.
 """
 
 import argparse
@@ -15,17 +30,23 @@ from mcp import Client
 
 
 async def run(url: str, granularity: str) -> int:
+    # Client(url) connects over streamable HTTP. The Host header is localhost:8000, which the
+    # server's DNS-rebinding protection accepts (MCP_ALLOWED_HOSTS).
     async with Client(url) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         if set(tools) != {"get_metric"}:
             print(f"FAIL: expected exactly one tool, get_metric; got {sorted(tools)}")
             return 1
+        # Tenant isolation as seen by a client: no input parameter may even mention a tenant.
         params = set(tools["get_metric"].input_schema.get("properties", {}))
         if any("tenant" in p for p in params):
             print(f"FAIL: get_metric lets the client choose a tenant: {sorted(params)}")
             return 1
         print(f"tools: get_metric({', '.join(sorted(params))})")
 
+        # Metric names are read from the tool description's "- <name> (<unit>): ..." lines
+        # (server.describe_tool), so the check needs no hard-coded metric. No lines means the
+        # server couldn't read Cube's catalogue at startup.
         description = tools["get_metric"].description or ""
         metrics = [
             line[2:].split(" ", 1)[0].rstrip(":")
@@ -36,6 +57,7 @@ async def run(url: str, granularity: str) -> int:
             print("FAIL: the tool description lists no metrics")
             return 1
 
+        # structured_content is the MetricResult the server returns (server.py).
         result = await client.call_tool(
             "get_metric", {"metric": metrics[0], "granularity": granularity}
         )
@@ -48,16 +70,21 @@ async def run(url: str, granularity: str) -> int:
             print(f"  {row.get('period')}  {row['value']:>14,.2f}")
         print(f"  {'total':<10}  {data['total']:>14,.2f}")
 
+        # Catalogue validation: a name that isn't a public view member must come back as a
+        # tool error; no metric query is run for it.
         refused = await client.call_tool("get_metric", {"metric": "no_such_metric"})
         if not refused.is_error:
             print("FAIL: an unknown metric was not refused")
             return 1
         print("unknown metric refused: ok")
+        # Last line: a machine-readable summary.
         print(json.dumps({"tenant": data["tenant"], "metric": data["metric"], "total": data["total"]}))
     return 0
 
 
 def main() -> None:
+    # Entry point of the `plumber-mcp-check` console script. Exit code: 0 all checks passed,
+    # 1 any failure (including not being able to connect).
     parser = argparse.ArgumentParser(prog="plumber-mcp-check")
     parser.add_argument("--url", default="http://localhost:8000/mcp")
     parser.add_argument("--granularity", default="quarter")

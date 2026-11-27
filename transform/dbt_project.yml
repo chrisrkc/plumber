@@ -1,36 +1,81 @@
+# What: The dbt project definition for Plumber: project name, folder layout, and per-layer
+#   defaults (schema, materialisation, grants) for every model under models/.
+# Why: Raw tables in <tenant>_raw mirror their sources; the semantic layer needs clean, tested,
+#   stable tables, and the same models must work for every tenant without copies. dbt-core on
+#   Postgres in three layers (staging -> intermediate -> marts) is the chosen tool
+#   (docs/adr/0007-modelling-dbt.md; tenancy in docs/adr/0005-multi-tenancy.md).
+# Component: dbt, inside the plumber-pipelines image, where this folder is copied to
+#   /opt/plumber/transform (pipelines/Dockerfile sets DBT_PROJECT_DIR and DBT_PROFILES_DIR there).
+#   - At image build: `dbt parse` with a placeholder tenant (manifest_build) writes
+#     target/manifest.json, which Dagster reads when it loads the code location.
+#   - In the dagster-code container: the dbt_models asset (pipelines/src/plumber/definitions.py)
+#     runs `dbt build --vars {"tenant": "<partition>"}` for each tenant partition, after the
+#     ingest_dummy asset has loaded <tenant>_raw (`just pipeline` or the daily schedule).
+#   - In the one-off `pipelines` container: `just dbt <tenant>` -> `plumber dbt <tenant>`
+#     (pipelines/src/plumber/cli.py, transform.py) runs the same command by hand.
+#   Output lands in the Postgres `warehouse` database as the `plumber` role.
+# Used by: dbt itself (it looks for this file in the project dir); dagster_dbt.DbtProject in
+#   definitions.py; docs/architecture.html links here.
+# Uses: profile `plumber` (profiles.yml); macros grant_schema_usage (on-run-end hook) and,
+#   implicitly, generate_schema_name (overrides dbt's built-in, so every +schema below becomes
+#   <tenant>_<layer>); the dbt var `tenant`, supplied on every run, never stored here.
+#
 # Plumber dbt project. Runs once per tenant:
 #   dbt build --vars '{tenant: demo_alpha}'     (or: just dbt demo_alpha)
 # Schemas are <tenant>_<layer>; see macros/generate_schema_name.sql.
 name: plumber
 version: "0.0.0"
+# Which entry in profiles.yml holds the warehouse connection.
 profile: plumber
 
 model-paths: ["models"]
 macro-paths: ["macros"]
+# Singular (hand-written SQL) data tests; generic tests live in the models' .yml files.
 test-paths: ["tests"]
 clean-targets: ["target"]
 
 flags:
+  # Telemetry is off for every tool (AGENTS.md); the image also sets
+  # DBT_SEND_ANONYMOUS_USAGE_STATS=false.
   send_anonymous_usage_stats: false
 
+# Defaults per folder. The folder a model sits in decides its layer: `+schema` is the layer
+# name, which generate_schema_name turns into <tenant>_<layer>, e.g. demo_alpha_staging.
+# A model outside these folders (and without its own +schema) fails to compile, on purpose.
+# dagster-dbt also uses the configured schema in the asset key (e.g. staging/stg_dummy__invoices,
+# checked in pipelines/tests/test_definitions.py), and PlumberDbtTranslator groups by folder.
 models:
   plumber:
     staging:
+      # Views: no copy of the data; they always show the latest raw load.
       +schema: staging
       +materialized: view
     intermediate:
+      # Views too: joins and business logic, read only by the marts.
       +schema: intermediate
       +materialized: view
     marts:
+      # Tables: what Cube queries (semantic/model/cubes/*.yml). Materialised once per run, so
+      # Cube's queries don't re-run the staging and intermediate logic.
       +schema: marts
       +materialized: table
       # The semantic layer reads marts only, as a read-only role.
+      # cube_reader is created in infra/postgres/init/01-init.sql with CONNECT on the warehouse
+      # and nothing else; this grants SELECT on each mart table every time dbt builds it.
+      # Staging and intermediate get no grants, so Cube can never read raw or half-built data.
       +grants:
         select: ["cube_reader"]
 
+# Data tests (generic and singular) get layer schema `audit` -> <tenant>_audit. Tests are
+# queries that return failing rows; they write nothing unless store_failures is turned on,
+# which this project does not do.
 data_tests:
   plumber:
     +schema: audit
 
+# After every run, macros/grant_schema_usage.sql grants USAGE on each schema built in this run
+# whose name ends with `_marts` to cube_reader. Table SELECT (above) is useless without schema
+# USAGE, and the tenant's schemas are created by dbt, not by the Postgres bootstrap.
+# `schemas` is dbt's on-run-end context variable: the schemas this run built into.
 on-run-end:
   - "{{ grant_schema_usage(schemas, '_marts', 'cube_reader') }}"

@@ -1,3 +1,12 @@
+# What: editor settings for every file in the repo: UTF-8, LF, final newline, no trailing
+#   whitespace, spaces for indentation (4 for Python and the justfile, 2 elsewhere).
+# Why: AGENTS.md, "Conventions": LF everywhere. Files run inside Linux containers (ADR 0003),
+#   so editors on Windows must not write CRLF.
+# Component: host tooling (editors with EditorConfig support). Nothing in the stack reads it.
+# Used by: your editor, when it opens a file here. .gitattributes enforces LF in git as well.
+# Uses: nothing.
+
+# Stop looking for .editorconfig files in parent folders.
 root = true
 
 [*]
@@ -11,8 +20,10 @@ indent_size = 2
 [*.py]
 indent_size = 4
 
+# Markdown uses two trailing spaces as a line break, so keep them.
 [*.md]
 trim_trailing_whitespace = false
 
+# just recipe bodies are indented; the repo uses 4 spaces.
 [justfile]
 indent_size = 4

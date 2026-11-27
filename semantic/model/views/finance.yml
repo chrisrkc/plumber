@@ -1,8 +1,30 @@
 # The public face of the semantic layer: what API clients (and the MCP server) can query.
+#
+# What: The `finance` view: the invoiced_revenue metric plus the dimensions it can be dated,
+#   filtered and grouped by, gathered from the private invoices and customers cubes.
+# Why: Views are the only public surface of the model (ADR 0009; AGENTS.md, "Cube model").
+#   Clients see a small, curated set of names and never the cubes or raw columns behind them.
+# Component: the `cube` container. Copied into the image at build time (semantic/Dockerfile);
+#   compiled at run time per tenant, like the cubes it draws on.
+# Used by: every Cube client in the repo, by member names such as finance.invoiced_revenue
+#   and finance.issued_date: semantic/tools/query.js (`just metric`), the MCP server
+#   (serving/src/plumber_mcp/cube.py reads this view from Cube's /meta endpoint to build its
+#   metric catalogue; server.py validates get_metric arguments against it) and
+#   scripts/smoke/smoke_test.py. serving/tests/test_server.py fakes a /meta answer shaped like it.
+# Uses: model/cubes/invoices.yml and model/cubes/customers.yml.
+#
+# Adding a metric: add the measure to a cube, include it here (or in a new view), rebuild with
+# `just up`. The MCP server re-reads the catalogue every 60 s, so get_metric accepts the new
+# metric within a minute, but the tool description that lists metrics is written at startup:
+# restart mcp for clients to see it there.
+# Metric short names must be unique across views: the MCP server refuses duplicates.
 views:
   - name: finance
     description: Invoicing metrics for the tenant's business. Amounts in EUR.
     cubes:
+      # Members from the invoices cube, published unprefixed: finance.invoiced_revenue,
+      # finance.issued_date, finance.status, finance.job_type. issued_date is the view's only
+      # time dimension, which the MCP server relies on (one time dimension per view in v0).
       - join_path: invoices
         includes:
           - invoiced_revenue
@@ -10,6 +32,9 @@ views:
           - status
           - job_type
 
+      # Customer attributes reached through the invoices -> customers join. With `prefix: true`
+      # they are published as finance.customers_segment and finance.customers_county, so
+      # `customers_segment` and `customers_county` are the MCP group_by names.
       - join_path: invoices.customers
         prefix: true
         includes:

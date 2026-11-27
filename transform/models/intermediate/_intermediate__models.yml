@@ -1,13 +1,30 @@
+# What: Properties, data tests and the dbt unit test for the intermediate model
+#   int_invoices_joined_to_jobs.
+# Why: The intermediate layer holds joins and business logic (AGENTS.md, dbt layers), so this
+#   is where logic gets a unit test: fixed input rows, expected output rows, no warehouse data
+#   needed (docs/adr/0007-modelling-dbt.md, Tests). The key tests guard the one-row-per-invoice
+#   grain that fct_invoices and Cube's invoiced_revenue depend on.
+# Component: dbt; data tests and the unit test run in `dbt build` (Dagster's dbt_models asset in
+#   the dagster-code container, or `just dbt` in the pipelines container). dbt runs a unit test
+#   before building its model, so broken logic stops the build before the marts are touched.
+# Used by: dbt; `just dbt <tenant> test --select int_invoices_joined_to_jobs`.
+# Uses: the model int_invoices_joined_to_jobs.sql; the unit test mocks its three inputs,
+#   ref('stg_dummy__invoices'), ref('stg_dummy__jobs') and ref('stg_dummy__customers').
 models:
   - name: int_invoices_joined_to_jobs
     description: One row per invoice, with job and customer attributes and payment timing.
     columns:
+      # Unique per row: proves the joins to jobs and customers didn't fan out.
       - name: invoice_id
         data_tests: [unique, not_null]
       - name: days_to_pay
         description: Days from issue to payment; null while unpaid.
 
 unit_tests:
+  # Two invoices on the same job: one paid after 14 days, one overdue (no paid_date). Checks
+  # the date arithmetic, the is_paid flag, the null for unpaid invoices, and that customer_id,
+  # job_type, segment and county come through the joins. Input columns left out of a row are
+  # null; only the columns listed under expect are compared.
   - name: int_invoices_joined_to_jobs__payment_timing_and_attributes
     description: Paid invoices get days_to_pay; unpaid ones get null. Job and customer attributes carry through.
     model: int_invoices_joined_to_jobs

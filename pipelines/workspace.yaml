@@ -1,6 +1,22 @@
 # Where the webserver and daemon find code: the dagster-code service (compose.yaml).
+#
+# What: the Dagster workspace: a list of code locations. Here exactly one, served over gRPC.
+# Why: the webserver and daemon don't import our code; they ask a separate code server for the
+#   definitions, so user code (and its warehouse credentials) stays in one container
+#   (docs/adr/0008-orchestration-dagster.md).
+# Component: Dagster webserver and daemon (dagster-webserver, dagster-daemon services, image
+#   plumber-pipelines). Read at run time when they start.
+# Used by: pipelines/Dockerfile copies it to /opt/dagster/home/workspace.yaml; compose.yaml
+#   starts dagster-webserver and dagster-daemon with `-w /opt/dagster/home/workspace.yaml`.
+# Uses: the dagster-code service, which runs `dagster code-server start -h 0.0.0.0 -p 4266
+#   -m plumber.definitions` (compose.yaml) and so serves pipelines/src/plumber/definitions.py.
 load_from:
   - grpc_server:
+      # Compose service name on the internal Docker network; port matches the code-server
+      # command and its grpc-health-check in compose.yaml.
       host: dagster-code
       port: 4266
+      # Name shown in the UI (Deployment -> Code locations). Runs are submitted against it:
+      # LOCATION_NAME in pipelines/src/plumber/orchestrate.py and repositoryLocationName in
+      # scripts/smoke/smoke_test.py must match this value.
       location_name: plumber

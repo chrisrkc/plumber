@@ -1,10 +1,36 @@
+# What: Python project definition for `plumber-pipelines`: the `plumber` package (tenant config,
+#   dlt sources, dbt runner, Dagster definitions), its dependencies, its `plumber` command and
+#   pytest settings.
+# Why: dependencies are managed by uv with a committed uv.lock, inside images only
+#   (docs/adr/0003-packaging-compose-just-uv.md). dlt, dbt and Dagster versions are chosen in
+#   docs/adr/0006-ingestion-dlt.md, 0007-modelling-dbt.md and 0008-orchestration-dagster.md.
+# Component: dlt ingestion, dbt modelling and Dagster (code location, webserver, daemon). Read at
+#   image build time (pipelines/Dockerfile: `uv sync --locked`) into /opt/venv of the
+#   plumber-pipelines image; pytest reads [tool.pytest.ini_options] at test time.
+# Used by: pipelines/Dockerfile (COPY + `uv sync`); `just lock` -> the uv-lock compose service
+#   (`uv lock --directory pipelines`) regenerates pipelines/uv.lock from this file; pytest in
+#   the pipelines-test service (`just test`).
+# Uses: pipelines/README.md (package readme), src/plumber (wheel contents), tests/ (testpaths).
+#
+# To change a dependency: edit this file, then `just lock`. Never hand-edit uv.lock.
+
 [project]
 name = "plumber-pipelines"
 version = "0.0.0"
 description = "Plumber ingestion and orchestration: dlt sources, tenant config, Dagster definitions."
 readme = "README.md"
 license = "Apache-2.0"
+# The image uses Python 3.12 (python:3.12.16-slim-trixie); uv never downloads another.
 requires-python = ">=3.12,<3.13"
+# Runtime dependencies, each capped below the next minor/major so `just lock` can't jump far:
+#   dlt[postgres]       ingestion into the warehouse (plumber.ingest, plumber.sources)
+#   dbt-core/-postgres  the dbt project in transform/ (plumber.transform, `dbt parse` in the image)
+#   dagster             assets, partitions, job and schedule (plumber.definitions)
+#   dagster-webserver   the UI / GraphQL API (dagster-webserver service)
+#   dagster-graphql     GraphQL client used by plumber.orchestrate (`plumber pipeline`)
+#   dagster-postgres    run/event/schedule storage in Postgres (dagster.yaml `storage.postgres`)
+#   dagster-dbt         loads dbt models as assets (plumber.definitions)
+#   pydantic, pyyaml    tenant file parsing and validation (plumber.tenants)
 dependencies = [
     "dlt[postgres]>=1.32,<2",
     "dbt-core>=1.12,<1.13",
@@ -18,9 +44,15 @@ dependencies = [
     "pyyaml>=6.0,<7",
 ]
 
+# Console script: installing the package creates /opt/venv/bin/plumber, which calls
+# plumber.cli:main. The justfile runs it as `plumber tenants|ingest|dbt` (pipelines service)
+# and `plumber pipeline` (in dagster-code); it is also the image's default CMD.
 [project.scripts]
 plumber = "plumber.cli:main"
 
+# Dev-only dependencies, installed only in the `test` stage of pipelines/Dockerfile
+# (`uv sync --locked` without --no-dev). dlt[duckdb] lets the tests load into an in-process
+# DuckDB file instead of Postgres (tests/test_dummy_source.py).
 [dependency-groups]
 dev = [
     "pytest>=9,<10",
@@ -31,10 +63,13 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# src layout: the importable package is src/plumber.
 [tool.hatch.build.targets.wheel]
 packages = ["src/plumber"]
 
 [tool.pytest.ini_options]
+# Disables the cache plugin, so pytest never writes .pytest_cache. The tests run as the
+# non-root `plumber` user in /opt/plumber/pipelines, a folder created (and owned) by root.
 addopts = "-p no:cacheprovider"
 filterwarnings = [
     # Raised inside a dagster-dbt dependency, not our code.

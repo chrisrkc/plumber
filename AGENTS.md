@@ -67,7 +67,10 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 ## Conventions
 
 - **Line endings:** LF everywhere, enforced by `.gitattributes`. No symlinks.
-- **Tenants:** id matches `^[a-z][a-z0-9_]{1,30}$`. Schemas: `<tenant>_raw`,
+- **Tenants:** id matches `^[a-z][a-z0-9_]{1,30}$` and doesn't start with `pg_`. The rule
+  lives in `pipelines/src/plumber/tenants.py`, with copies in the dbt schema macro,
+  `semantic/cube.js`, the MCP server's `config.py` and the smoke test; change them together
+  (`pipelines/tests/test_tenant_id_rule.py` fails otherwise). Schemas: `<tenant>_raw`,
   `<tenant>_staging`, `<tenant>_intermediate`, `<tenant>_marts`. Never hard-code
   a tenant; it comes from config or the Dagster partition.
 - **Orchestration:** every Dagster asset is partitioned by tenant. Assets call the same

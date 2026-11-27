@@ -1,14 +1,31 @@
+# What: files git must never track in this public repo: secrets, real tenant configs, and
+#   build, test and editor leftovers.
+# Why: AGENTS.md, "Rules": no client data, names or configs in the repo, and secrets only in
+#   .env. ADR 0005 keeps real tenant configs outside the repo (TENANTS_DIR).
+# Component: host tooling (git). Containers never read it; .dockerignore does the same job
+#   for the pipelines image build.
+# Used by: git, on every status, add and commit.
+# Uses: nothing. Patterns refer to: .env (created by `just env` from .env.example), tenants/,
+#   Python caches (pipelines/, serving/, scripts/smoke/), dbt output in transform/, and
+#   local tool folders.
+
 # Secrets: only .env.example is committed.
+# .env holds the real passwords and CUBE_API_SECRET; `.env.*` catches variants such as
+# .env.local. The `!` line re-includes the template.
 .env
 .env.*
 !.env.example
 
 # Tenants: only demo tenants are committed. Real client configs live outside this repo.
+# Ignore everything in tenants/ and re-include the README and demo_*.yaml. A real tenant
+# file dropped in here by mistake is never committed.
 tenants/*
 !tenants/README.md
 !tenants/demo_*.yaml
 
 # Python
+# Bytecode, virtual environments, tool caches and build output. Dependencies are installed
+# inside the images (uv), so a host .venv is never needed.
 __pycache__/
 *.py[cod]
 .venv/
@@ -20,17 +37,20 @@ dist/
 build/
 
 # dlt
+# Local dlt secrets and DuckDB files (the unit tests load dlt sources into DuckDB, ADR 0004).
 .dlt/secrets.toml
 *.duckdb
 *.duckdb.wal
 
 # dbt
+# Compile output, installed packages and logs from running dbt in transform/.
 transform/target/
 transform/dbt_packages/
 transform/logs/
 logs/
 
 # Dagster
+# A local DAGSTER_HOME, if Dagster is ever run outside the containers.
 .dagster_home/
 
 # Node (Cube tooling)

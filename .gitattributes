@@ -1,8 +1,21 @@
 # LF line endings for every text file, on every OS, whatever core.autocrlf says.
 # Scripts and configs run inside Linux containers; CRLF breaks them.
+#
+# What: git attributes for the whole repo: normalise text files to LF, leave binaries alone.
+# Why: the repo is developed on Windows but everything runs in Linux containers (ADR 0003).
+#   Files are bind-mounted (infra/postgres/init/, tenants/) or copied into images
+#   (pipelines/, semantic/, serving/, transform/, scripts/smoke/), so a CRLF would reach
+#   sh, psql, Python or YAML parsers there. AGENTS.md, "Conventions": LF everywhere.
+# Component: host tooling (git), at checkout and commit. Containers never read it.
+# Used by: git, on every checkout, add and diff. .editorconfig sets the same rule for editors.
+# Uses: nothing.
+
+# Every file git detects as text is stored with LF and checked out with LF.
 * text=auto eol=lf
 
 # Binary files: never touch.
+# `binary` turns off line-ending conversion and text diffs for these types (images, archives,
+# and data files such as Parquet and DuckDB that tests or tools might produce).
 *.png     binary
 *.jpg     binary
 *.jpeg    binary

@@ -359,7 +359,7 @@
       <tr><td>Storage</td><td>PostgreSQL 18.7</td><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/</code></a></td><td><code>postgres</code></td><td><a href="adr/0004-storage-postgres.md">ADR 0004</a></td></tr>
       <tr><td>Ingestion</td><td>dlt 1.32</td><td><a href="../pipelines/src/plumber/sources/dummy.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a></td></tr>
       <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a></td></tr>
-      <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a></td></tr>
+      <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a>, <a href="adr/0011-tenant-timezone-and-currency.md">0011</a></td></tr>
       <tr><td>Semantic layer</td><td>Cube 1.6.78</td><td><a href="../semantic/cube.js"><code>semantic/</code></a></td><td><code>cube</code></td><td><a href="adr/0009-semantic-layer-cube.md">ADR 0009</a></td></tr>
       <tr><td>Serving</td><td>MCP Python SDK 2.3 (<code>MCPServer</code>)</td><td><a href="../serving/src/plumber_mcp/server.py"><code>serving/</code></a></td><td><code>mcp</code></td><td><a href="adr/0010-serving-mcp.md">ADR 0010</a></td></tr>
       <tr><td>Packaging</td><td>Docker Compose, just, uv 0.13, Python 3.12</td><td><a href="../compose.yaml"><code>compose.yaml</code></a>, <a href="../justfile"><code>justfile</code></a></td><td>host</td><td><a href="adr/0003-packaging-compose-just-uv.md">ADR 0003</a></td></tr>
@@ -371,7 +371,7 @@
   <h3>One pipeline run, step by step</h3>
   <ol class="steps">
     <li>A run of job <code>pipeline</code> is requested for one partition, say <code>demo_alpha</code>: from the UI,
-      from <code>just pipeline</code>, or by the <code>daily_pipeline</code> schedule. The webserver writes it to the run
+      from <code>just pipeline</code>, or by the tenant's <code>daily_pipeline_&lt;tenant&gt;</code> schedule. The webserver writes it to the run
       queue in the <code>dagster</code> database.</li>
     <li>The daemon takes it off the queue (at most 4 runs at a time) and asks <code>dagster-code</code> over gRPC to
       launch it. The run executes as a subprocess in <code>dagster-code</code>, the only long-running container that
@@ -663,8 +663,10 @@ just ingest all           # every tenant</code></pre>
       <code>{{ var('tenant') }}_raw</code>. Never hard-code a schema.</dd>
       <dt>Tests</dt>
       <dd>Generic data tests on keys and columns (<code>unique</code>, <code>not_null</code>,
-      <code>relationships</code>, <code>accepted_values</code>); two singular tests in
-      <a href="../transform/tests/"><code>transform/tests/</code></a> (gross equals net plus VAT; marts reconcile to raw);
+      <code>relationships</code>, <code>accepted_values</code>); four singular tests in
+      <a href="../transform/tests/"><code>transform/tests/</code></a> (gross equals net plus VAT; paid status
+      agrees with the payment date; each mart, <code>fct_invoices</code> and <code>dim_customers</code>,
+      reconciles to raw);
       one unit test on the intermediate model. <code>dbt build</code> runs models and tests in dependency order
       and skips what's downstream of a failure.</dd>
       <dt>Grants</dt>
@@ -711,8 +713,10 @@ just dbt demo_alpha ls                      # list models and tests</code></pre>
       Every asset is partitioned, so every run is for exactly one tenant. A new tenant file shows up
       after the code location reloads.</dd>
       <dt>Job and schedule</dt>
-      <dd>Job <code>pipeline</code> selects all assets. Schedule <code>daily_pipeline</code> (06:00
-      Europe/Dublin) asks for one run per tenant; it is stopped by default.</dd>
+      <dd>Job <code>pipeline</code> selects all assets. Each tenant has its own schedule,
+      <code>daily_pipeline_&lt;tenant&gt;</code>, at 06:00 in the tenant's <code>timezone</code>, asking for one
+      run of that tenant's partition; all are stopped by default
+      (<a href="adr/0011-tenant-timezone-and-currency.md">ADR 0011</a>).</dd>
       <dt>Run lifecycle</dt>
       <dd>The webserver (or the schedule, via the daemon) creates a queued run; the daemon dequeues it and
       asks the code location to launch it (<code>DefaultRunLauncher</code>); the run executes as a subprocess in
@@ -915,7 +919,7 @@ $body = @{ query = @{
       <tr><td>Catalog</td><td>the assets (<code>dummy/*</code> and one per dbt model) and which tenant partitions are materialised</td></tr>
       <tr><td>Lineage</td><td>the graph from <code>dummy/*</code> through staging and intermediate to the marts</td></tr>
       <tr><td>Jobs</td><td>job <code>pipeline</code>; launch it for one tenant (partition) or several (a backfill)</td></tr>
-      <tr><td>Automation</td><td>schedule <code>daily_pipeline</code>; off until you turn it on</td></tr>
+      <tr><td>Automation</td><td>one schedule per tenant, <code>daily_pipeline_&lt;tenant&gt;</code>; each off until you turn it on</td></tr>
       <tr><td>Deployment</td><td>code location <code>plumber</code> (reload it here after adding a tenant) and daemon health</td></tr>
     </tbody>
   </table>
@@ -978,7 +982,8 @@ $body = @{ query = @{
       <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>
       <tr><td><code>DAGSTER_PORT</code></td><td><code>3000</code></td><td>port mapping, <code>dagster-code</code></td><td>host port for the UI; also the run links <code>just pipeline</code> prints</td></tr>
       <tr><td><code>CUBE_PORT</code></td><td><code>4000</code></td><td>port mapping</td><td>host port for Cube's REST API</td></tr>
-      <tr><td><code>MCP_PORT</code></td><td><code>8000</code></td><td>port mapping</td><td>host port for the MCP endpoint</td></tr>
+      <tr><td><code>MCP_PORT</code></td><td><code>8000</code></td><td>port mapping</td><td>host port for the MCP endpoint (the server always listens on 8000 inside its container)</td></tr>
+      <tr><td><code>SMOKE_PIPELINE_TIMEOUT</code></td><td><code>900</code></td><td><code>smoke</code></td><td>seconds each pipeline run may take before <code>just smoke</code> fails</td></tr>
     </tbody>
   </table>
   </div>
@@ -1037,8 +1042,8 @@ $body = @{ query = @{
   <p>A tenant is one YAML file, named after its id:</p>
 <pre><code>id: demo_alpha              # ^[a-z][a-z0-9_]{1,30}$, not starting with pg_; must match the file name
 name: Demo Alpha (fictional)
-timezone: Europe/Dublin     # IANA name
-currency: EUR               # ISO 4217, default EUR
+timezone: Europe/Dublin     # IANA name; the tenant's daily schedule runs at 06:00 here
+currency: EUR               # default EUR; only EUR is accepted for now (ADR 0011)
 sources:
   dummy:                    # fake data for a fictional trades business
     seed: 1                 # same seed, same data
@@ -1102,12 +1107,13 @@ sources:
       to one tenant, and its tool takes no tenant and no SQL.</li>
     <li>Cube reads <code>&lt;tenant&gt;_marts</code> as <code>cube_reader</code> and takes the tenant only from a
       signed token; a query can't name a tenant.</li>
-    <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code> and the one-off <code>pipelines</code>
-      service hold its password; the Dagster webserver and daemon don't.</li>
+    <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code>, the one-off <code>pipelines</code>
+      service and the <code>smoke</code> test (which reads the raw tables to compare) hold its password; the
+      Dagster webserver and daemon don't.</li>
     <li>Every port is bound to <code>127.0.0.1</code>. Nothing uses TLS, and the Dagster UI and the MCP endpoint
       have no login: fine on a laptop, not for hosting.</li>
-    <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube and the MCP server get it.
-      Per-client keys or an identity provider come with hosting (<a href="adr/0009-semantic-layer-cube.md">ADR 0009</a>,
+    <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube, the MCP server and the
+      <code>smoke</code> test (which mints tokens to check tenant isolation) get it. Per-client keys or an identity provider come with hosting (<a href="adr/0009-semantic-layer-cube.md">ADR 0009</a>,
       <a href="adr/0010-serving-mcp.md">ADR 0010</a>).</li>
   </ul>
 </section>

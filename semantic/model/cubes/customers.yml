@@ -1,10 +1,33 @@
 # Customers for the tenant in the API token. Private: clients use the `finance` view.
+#
+# What: The `customers` cube: one row per customer of the tenant, with the attributes that
+#   invoices can be grouped by (segment, county).
+# Why: Metrics are defined once in Cube for every tenant (ADR 0009). Cubes map mart tables
+#   into the model; they are private, and only views (model/views/) are offered to clients,
+#   so the public surface stays small and deliberate (AGENTS.md, "Cube model").
+# Component: the `cube` container. Copied into the image at build time (semantic/Dockerfile
+#   copies model/ to /cube/conf/model); compiled at run time once per tenant (see
+#   contextToAppId in semantic/cube.js).
+# Used by: model/cubes/invoices.yml (its `customers` join) and model/views/finance.yml (which
+#   exposes segment and county via the join path invoices.customers, prefixed `customers_`).
+#   Through that view: the MCP server's group_by options and the smoke test.
+# Uses: the dbt mart `<tenant>_marts.dim_customers` (transform/models/marts/dim_customers.sql),
+#   read as the read-only cube_reader role. The schema comes from the tenant in the signed
+#   API token (securityContext.tenant, checked by semantic/cube.js), never from the query.
 cubes:
   - name: customers
+    # Cube fills in COMPILE_CONTEXT.securityContext.tenant when it compiles the model for a
+    # tenant, giving e.g. demo_alpha_marts.dim_customers. Because the tenant is fixed at
+    # compile time, a query cannot point this cube at another schema.
     sql_table: "{COMPILE_CONTEXT.securityContext.tenant}_marts.dim_customers"
+    # Hidden from API clients (unless Cube dev mode is on, which is why CUBE_DEV_MODE is off by
+    # default). The MCP server also ignores non-view members (serving/src/plumber_mcp/cube.py).
     public: false
 
     dimensions:
+      # Key for the many_to_one join from invoices. dbt tests it unique and not null
+      # (transform/models/marts/_marts__models.yml). No title or description: it is not
+      # included in any view.
       - name: customer_id
         sql: customer_id
         type: number

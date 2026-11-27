@@ -1,7 +1,24 @@
 # Dagster instance config, shared by the webserver, daemon and code location.
 # Copied to $DAGSTER_HOME (/opt/dagster/home) in the image.
+#
+# What: the Dagster *instance* settings: where run/event/schedule history is stored, how runs
+#   are queued and launched, where logs and step outputs go, and telemetry.
+# Why: all three Dagster services must agree on one instance so a run queued by the webserver is
+#   seen by the daemon and executed by the code location (docs/adr/0008-orchestration-dagster.md).
+# Component: Dagster webserver, daemon and code location (dagster-webserver, dagster-daemon,
+#   dagster-code services, all from the plumber-pipelines image). Read at run time by each
+#   process from $DAGSTER_HOME, which pipelines/Dockerfile sets to /opt/dagster/home.
+# Used by: pipelines/Dockerfile (`COPY pipelines/dagster.yaml ... /opt/dagster/home/`); Dagster
+#   finds it via the DAGSTER_HOME env var. Not mounted by compose: changes need an image rebuild
+#   (`just up` rebuilds).
+# Uses: the `postgres` service and its `dagster` database / `dagster` role (created by
+#   infra/postgres/init/01-init.sql); env var DAGSTER_PG_PASSWORD (set by compose.yaml from
+#   DAGSTER_DB_PASSWORD in .env); the dagster_storage named volume mounted at
+#   /opt/dagster/storage in dagster-code and dagster-webserver (compose.yaml).
 
 # Runs, events and schedules live in the `dagster` database (owned by the dagster role).
+# Needs the dagster-postgres package (pipelines/pyproject.toml). The `dagster` role can't read
+# the warehouse database, so none of these services can see tenant data through it.
 storage:
   postgres:
     postgres_db:
@@ -9,11 +26,14 @@ storage:
       port: 5432
       db_name: dagster
       username: dagster
+      # Read from the environment at run time; the value never appears in this file.
       password:
         env: DAGSTER_PG_PASSWORD
 
 # Runs are queued by the webserver, started by the daemon, and executed as subprocesses
 # of the code location server (DefaultRunLauncher). No Docker socket needed.
+# max_concurrent_runs caps how many queued runs the daemon starts at once (ADR 0008: "up to 4
+# run concurrently"); `just pipeline all` submits one run per tenant, so extra tenants wait.
 run_coordinator:
   module: dagster.core.run_coordinator
   class: QueuedRunCoordinator
@@ -24,8 +44,10 @@ run_launcher:
   module: dagster.core.launcher
   class: DefaultRunLauncher
 
-# Step outputs and stdout/stderr logs go on a volume shared by all three services,
-# so the UI can show logs for runs executed in the code location container.
+# Step outputs and stdout/stderr logs go on the dagster_storage volume (compose.yaml), which is
+# mounted in dagster-code (runs execute there and write them) and dagster-webserver (the UI
+# reads them to show a run's logs). dagster-daemon doesn't mount it and doesn't need it.
+# /opt/dagster/storage is created and owned by the `plumber` user in pipelines/Dockerfile.
 local_artifact_storage:
   module: dagster.core.storage.root
   class: LocalArtifactStorage
@@ -38,5 +60,7 @@ compute_logs:
   config:
     base_dir: /opt/dagster/storage/logs
 
+# Project convention: telemetry off for every tool (dlt and dbt are switched off by env vars
+# in pipelines/Dockerfile, Cube in compose.yaml).
 telemetry:
   enabled: false

@@ -1,3 +1,18 @@
+# What: dbt's connection profile: how dbt reaches the Postgres warehouse.
+# Why: Keeps connection details out of the project and out of git. Every value is read from
+#   environment variables at run time, so the same file works in every container and no secret
+#   is committed (AGENTS.md, Secrets; docs/adr/0007-modelling-dbt.md, Secrets).
+# Component: dbt, in the plumber-pipelines image. pipelines/Dockerfile sets
+#   DBT_PROFILES_DIR=/opt/plumber/transform, so dbt finds this file next to dbt_project.yml.
+#   compose.yaml (x-warehouse-env) supplies the variables to the dagster-code service (Dagster
+#   runs) and the one-off `pipelines` service (`just dbt`). At image build, `dbt parse` sets them
+#   to placeholders: parsing doesn't connect.
+# Used by: dbt_project.yml (`profile: plumber`); every dbt command, including the dbt_models
+#   Dagster asset (pipelines/src/plumber/definitions.py) and `plumber dbt` (transform.py).
+# Uses: env vars WAREHOUSE_HOST, WAREHOUSE_PORT (default 5432), WAREHOUSE_DB, WAREHOUSE_USER
+#   (the `plumber` role, which owns the warehouse database) and
+#   DBT_ENV_SECRET_WAREHOUSE_PASSWORD (from PLUMBER_DB_PASSWORD in .env).
+#
 # Connection comes from the environment (compose.yaml, values from .env). No secrets here.
 # DBT_ENV_SECRET_* values are scrubbed from dbt's logs.
 plumber:
@@ -5,12 +20,17 @@ plumber:
   outputs:
     warehouse:
       type: postgres
+      # In compose these are postgres / 5432 / warehouse / plumber (compose.yaml).
       host: "{{ env_var('WAREHOUSE_HOST') }}"
       port: "{{ env_var('WAREHOUSE_PORT', '5432') | as_number }}"
       dbname: "{{ env_var('WAREHOUSE_DB') }}"
       user: "{{ env_var('WAREHOUSE_USER') }}"
+      # Same value as WAREHOUSE_PASSWORD (used by dlt); the DBT_ENV_SECRET_ prefix is what makes
+      # dbt scrub it from logs.
       password: "{{ env_var('DBT_ENV_SECRET_WAREHOUSE_PASSWORD') }}"
       # Every model sets its own <tenant>_<layer> schema; nothing should land here.
+      # dbt requires a default schema; generate_schema_name never uses it. The Postgres
+      # bootstrap also revokes all rights on `public` from PUBLIC (infra/postgres/init/01-init.sql).
       schema: public
       threads: 4
       connect_timeout: 10

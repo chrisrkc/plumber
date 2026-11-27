@@ -1,17 +1,38 @@
 # Build context is the repo root. Keep secrets and junk out of it.
+#
+# What: paths Docker leaves out of the build context when the context is the repo root.
+# Why: the context is sent to the Docker builder in full; leaving these out keeps secrets
+#   (.env) out of images, keeps builds fast, and stops local leftovers from changing layers.
+# Component: Docker build. Applies only to builds whose context is `.` (the repo root): the
+#   plumber-pipelines images (runtime and test stages of pipelines/Dockerfile). The cube,
+#   mcp and smoke images use semantic/, serving/ and scripts/smoke/ as their context, so
+#   this file does not apply to them.
+# Used by: `docker compose build` / `up --build` / `run --build` for the services
+#   dagster-code, dagster-webserver, dagster-daemon, pipelines and pipelines-test
+#   (compose.yaml).
+# Uses: nothing. pipelines/Dockerfile copies only pipelines/ and transform/ from the
+#   context; the rest is excluded here mainly to keep the context small and secret-free.
+
+# Secrets: never in the context, except the safe template.
 .env
 .env.*
 !.env.example
+# Git history: not needed in any image.
 .git
+# Python caches and local virtual environments; the image builds its own in /opt/venv.
 **/__pycache__
 **/*.py[cod]
 **/.venv
 **/.pytest_cache
 **/*.duckdb
 **/*.duckdb.wal
+# Local dbt output; the image runs `dbt parse` itself to build the manifest.
 transform/target
 transform/dbt_packages
 transform/logs
-node_modules
+# Not used by the image. node_modules at any depth (none exist today; a local `npm install`
+# under semantic/ would otherwise be sent with every pipelines build).
+**/node_modules
 docs
+# Tenant configs are bind-mounted at run time (compose.yaml), never baked into an image.
 tenants

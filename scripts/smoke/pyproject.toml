@@ -1,14 +1,32 @@
+# What: the uv project for the whole-stack smoke test: its Python version and dependencies.
+# Why: the smoke test is its own uv project with its own committed uv.lock (AGENTS.md,
+#   "Dependencies"; ADR 0003), so it shares no code or dependency pins with the services it
+#   checks. It is a script, not a package.
+# Component: Docker build of plumber-smoke (scripts/smoke/Dockerfile runs `uv sync --locked`
+#   against this file and uv.lock), and `just lock`, which re-locks it.
+# Used by: scripts/smoke/Dockerfile; the uv-lock service in compose.yaml (mounted at
+#   /work/smoke, `uv lock --directory smoke`). Edit this file, then run `just lock`; never
+#   hand-edit uv.lock.
+# Uses: nothing else. The dependencies are what scripts/smoke/smoke_test.py imports.
+
 [project]
 name = "plumber-smoke"
 version = "0.0.0"
 description = "Whole-stack smoke test for Plumber. Shares no code with the services it checks."
+# Python 3.12 only: the image is python:3.12 and uv never downloads another.
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    # MCP client (mcp.Client), to call the MCP server like an AI client would. mcp 2.x,
+    # the same major version as the server (AGENTS.md).
     "mcp>=2.3,<3",
+    # HTTP client for Dagster's GraphQL API and Cube's REST API.
     "httpx>=0.29,<0.30",
+    # Signs the test's own Cube API tokens (HS256) with CUBE_API_SECRET.
     "pyjwt>=2.15,<3",
+    # Postgres driver, for the independent SQL totals over <tenant>_raw and row counts.
     "psycopg[binary]>=3.2,<4",
 ]
 
 [tool.uv]
+# Install only the dependencies; there is no package to build or install.
 package = false

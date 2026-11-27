@@ -1,3 +1,16 @@
+# What: Package definition for `plumber-mcp`, the Plumber MCP server (Python package
+#   plumber_mcp): dependencies, console scripts, build backend and pytest settings.
+# Why: Serving is its own uv project with its own committed uv.lock (AGENTS.md, "Dependencies";
+#   ADR 0003 for uv, ADR 0010 for the server), so it shares no dependencies with the pipelines
+#   and can be swapped without touching them.
+# Component: read at image build time by `uv sync` in serving/Dockerfile (both the runtime
+#   image for `mcp` and the test image for `mcp-test`); pytest reads [tool.pytest.ini_options]
+#   when `mcp-test` runs.
+# Used by: serving/Dockerfile (COPY + uv sync --locked); `just lock` (compose service uv-lock
+#   runs `uv lock --directory serving` to regenerate serving/uv.lock after an edit here; never
+#   hand-edit uv.lock); the Dockerfile's CMD and `just mcp-check` call the console scripts below.
+# Uses: README.md (as `readme`); src/plumber_mcp (the wheel's package); tests/ (testpaths).
+
 [project]
 name = "plumber-mcp"
 version = "0.0.0"
@@ -6,15 +19,23 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    # Official MCP Python SDK, 2.x: MCPServer, the streamable HTTP transport and the in-process
+    # Client used by check.py and the tests (AGENTS.md: 2.x, not the 1.x FastMCP).
     "mcp>=2.3,<3",
+    # HTTP client for Cube's REST API (cube.py, server.py) and its MockTransport in the tests.
     "httpx>=0.29,<0.30",
+    # Signs the per-request HS256 tenant tokens Cube verifies (cube.py).
     "pyjwt>=2.15,<3",
 ]
 
+# Console scripts installed into /opt/venv/bin by `uv sync`.
 [project.scripts]
+# The server; the Docker image's CMD.
 plumber-mcp = "plumber_mcp.server:main"
+# End-to-end check with a real MCP client; `just mcp-check` runs it inside the mcp container.
 plumber-mcp-check = "plumber_mcp.check:main"
 
+# Installed only in the test image (`uv sync --locked` without --no-dev).
 [dependency-groups]
 dev = [
     "pytest>=9,<10",
@@ -25,11 +46,15 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# src layout: the importable package lives under src/.
 [tool.hatch.build.targets.wheel]
 packages = ["src/plumber_mcp"]
 
 [tool.pytest.ini_options]
+# Disables pytest's cache plugin, so no .pytest_cache is written (`just test` runs the test
+# container with --rm, so there is nothing to reuse between runs).
 addopts = "-p no:cacheprovider"
 testpaths = ["tests"]
+# Plain `async def test_...` functions run without a decorator (tests/test_server.py).
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

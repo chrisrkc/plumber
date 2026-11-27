@@ -1,3 +1,18 @@
+"""Tests for the dummy source and for loading it with dlt.
+
+What: checks that plumber/sources/dummy.py is deterministic and internally consistent
+    (referential integrity, money arithmetic, dates, statuses), and that
+    plumber/ingest.ingest_tenant loads it idempotently into a per-tenant `<tenant>_raw` dataset.
+Why: ADR 0006 requires deterministic dummy data and `merge` loads that never duplicate rows on
+    rerun, with one raw schema per tenant (docs/adr/0006-ingestion-dlt.md,
+    docs/adr/0005-multi-tenancy.md). Loads go to DuckDB in-process, so no database is needed.
+Component: unit tests, run by pytest in the pipelines-test container (target `test` of
+    pipelines/Dockerfile, which adds the dev dependency dlt[duckdb]).
+Used by: `just test` -> `docker compose run --rm --build pipelines-test`.
+Uses: plumber.sources.dummy (generate, table_names), plumber.ingest (ingest_tenant),
+    plumber.tenants (DummySourceConfig, Tenant); dlt's DuckDB destination; pytest's tmp_path.
+"""
+
 from datetime import date
 from decimal import Decimal
 
@@ -8,6 +23,7 @@ from plumber.ingest import ingest_tenant
 from plumber.sources.dummy import generate, table_names
 from plumber.tenants import DummySourceConfig, Tenant
 
+# Small, fixed config used throughout (not read from tenants/).
 CONFIG = DummySourceConfig(
     seed=42, customers=25, start_date=date(2025, 1, 1), end_date=date(2026, 6, 30)
 )
@@ -23,6 +39,8 @@ def test_different_seed_different_data():
 
 
 def test_referential_integrity_and_amounts():
+    # The same invariants the dbt tests check downstream (unique keys, relationships,
+    # gross = net + vat), checked here at the source.
     data = generate(CONFIG)
     customer_ids = {c["customer_id"] for c in data.customers}
     jobs = {j["job_id"]: j for j in data.jobs}
@@ -50,10 +68,12 @@ def test_referential_integrity_and_amounts():
 
 @pytest.fixture
 def duckdb_destination(tmp_path):
+    """A throwaway DuckDB file standing in for the Postgres warehouse."""
     return dlt.destinations.duckdb(str(tmp_path / "warehouse.duckdb"))
 
 
 def _tenant(tenant_id: str, seed: int) -> Tenant:
+    """An in-memory tenant with the dummy source, validated like a real tenant file."""
     return Tenant.model_validate(
         {
             "id": tenant_id,
@@ -73,6 +93,7 @@ def test_load_is_idempotent(tmp_path, duckdb_destination):
         "dummy_invoices": len(expected.invoices),
     }
 
+    # Same destination and dlt working folder twice: the second run merges on primary keys.
     first = ingest_tenant(tenant, duckdb_destination, pipelines_dir=str(tmp_path / "p"))
     second = ingest_tenant(tenant, duckdb_destination, pipelines_dir=str(tmp_path / "p"))
 
@@ -83,6 +104,7 @@ def test_load_is_idempotent(tmp_path, duckdb_destination):
 
 
 def test_tenants_land_in_separate_schemas(tmp_path, duckdb_destination):
+    # Two tenants, one destination: each gets its own <tenant>_raw dataset (ADR 0005).
     a = ingest_tenant(_tenant("tenant_a", 1), duckdb_destination, str(tmp_path / "p"))[0]
     b = ingest_tenant(_tenant("tenant_b", 2), duckdb_destination, str(tmp_path / "p"))[0]
     assert (a.dataset, b.dataset) == ("tenant_a_raw", "tenant_b_raw")
