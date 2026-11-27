@@ -894,9 +894,14 @@ $body = @{ query = @{
   </table>
   <div class="note warn"><b>Playground.</b> Setting <code>CUBE_DEV_MODE=true</code> in <code>.env</code> and running
   <code>just up</code> serves Cube's Playground at <a href="http://localhost:4000">http://localhost:4000</a>, for working
-  on the model. Dev mode also shows the private cubes to every client, so switch it off afterwards. Using
-  the Playground with Plumber's token check (it needs a <code>tenant</code> in the security context) wasn't
-  tried in v0.</div>
+  on the model. The Playground's default token has no tenant, so it first shows "The token has no valid
+  tenant". Click <b>Add Security Context</b>, enter <code>{ "tenant": "demo_alpha" }</code> on the JSON tab and
+  save; edit it the same way to switch tenant. The <code>finance</code> view then queries normally.
+  <br><b>Switch it off afterwards.</b> In dev mode, Cube's <code>/playground/token</code> endpoint signs a token
+  for any security context without asking who you are, so anything that can reach port 4000 can read any
+  tenant, through the private cubes as well as the view. <code>/playground/files</code> also serves the model
+  source. The port is bound to <code>127.0.0.1</code>, so this stays on your machine, but never turn dev mode on
+  where others can reach Cube.</div>
   <p>Cube's SQL API, which lets BI tools connect as if Cube were Postgres, is off in v0.</p>
 
   <h3 id="a-dagster">Dagster</h3>
@@ -967,7 +972,7 @@ $body = @{ query = @{
       <tr><td><code>DAGSTER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), all three Dagster services</td><td>role <code>dagster</code>; becomes <code>DAGSTER_PG_PASSWORD</code>, read by <code>dagster.yaml</code></td></tr>
       <tr><td><code>CUBE_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>cube</code></td><td>role <code>cube_reader</code>; becomes <code>CUBEJS_DB_PASS</code></td></tr>
       <tr><td><code>CUBE_API_SECRET</code></td><td>dev value (32+ characters)</td><td><code>cube</code>, <code>mcp</code>, <code>smoke</code></td><td>signs and verifies Cube tokens; whoever has it can query any tenant</td></tr>
-      <tr><td><code>CUBE_DEV_MODE</code></td><td><code>false</code></td><td><code>cube</code></td><td><code>true</code> turns on the Playground (and shows private cubes)</td></tr>
+      <tr><td><code>CUBE_DEV_MODE</code></td><td><code>false</code></td><td><code>cube</code></td><td><code>true</code> turns on the Playground; it also lets any local client mint a token for any tenant and see private cubes</td></tr>
       <tr><td><code>MCP_TENANT</code></td><td><code>demo_alpha</code></td><td><code>mcp</code>, <code>smoke</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>)</td></tr>
       <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code></td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>smoke</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder for real clients</td></tr>
       <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>

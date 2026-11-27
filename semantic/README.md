@@ -20,5 +20,8 @@ Add a metric: add a measure to a cube in `model/cubes/`, include it in a view in
 `model/views/`, then `just up` (the model is baked into the image).
 
 Dev mode (Cube's Playground at http://localhost:4000) is off by default because it also
-exposes private cubes to every API client. Set `CUBE_DEV_MODE=true` in `.env` and
-`just up` to turn it on while working on the model. Design: `docs/adr/0009-semantic-layer-cube.md`.
+exposes private cubes to every API client, and its `/playground/token` endpoint signs a
+token for any tenant without authentication. Set `CUBE_DEV_MODE=true` in `.env` and
+`just up` to turn it on while working on the model, then turn it off again. In the
+Playground, click **Add Security Context** and enter `{ "tenant": "demo_alpha" }`;
+without a tenant every request gets 403. Design: `docs/adr/0009-semantic-layer-cube.md`.
