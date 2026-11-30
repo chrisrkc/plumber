@@ -1,7 +1,7 @@
 # What: files git must never track in this public repo: secrets, real tenant configs, and
 #   build, test and editor leftovers.
 # Why: AGENTS.md, "Rules": no client data, names or configs in the repo, and secrets only in
-#   .env. ADR 0005 keeps real tenant configs outside the repo (TENANTS_DIR).
+#   .env. Tenant configs live outside the repo (TENANTS_DIR; docs/adr/0013).
 # Component: host tooling (git). Containers never read it; .dockerignore does the same job
 #   for the pipelines image build.
 # Used by: git, on every status, add and commit.
@@ -16,12 +16,12 @@
 .env.*
 !.env.example
 
-# Tenants: only demo tenants are committed. Real client configs live outside this repo.
-# Ignore everything in tenants/ and re-include the README and demo_*.yaml. A real tenant
-# file dropped in here by mistake is never committed.
+# Tenants: no tenant file is committed. Real configs live in a private folder outside this
+# repo (TENANTS_DIR in .env); the committed template is config/tenant.template.yaml.
+# Ignore everything in tenants/ except the README, so a tenant file dropped in here by
+# mistake is never committed. Synthetic test tenants live in scripts/smoke/fixtures/.
 tenants/*
 !tenants/README.md
-!tenants/demo_*.yaml
 
 # Python
 # Bytecode, virtual environments, tool caches and build output. Dependencies are installed

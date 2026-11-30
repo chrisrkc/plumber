@@ -8,7 +8,9 @@
 # What: multi-stage build of the `plumber-pipelines` image: Python 3.12, the locked
 #   dependencies (dlt, dbt-core/dbt-postgres, Dagster), the `plumber` package from
 #   pipelines/src, Dagster's instance/workspace config and the dbt project with a pre-built
-#   manifest. Stages: `base` -> `runtime` (services and one-off commands) -> `test` (unit tests).
+#   manifest. Stages: `base` -> `runtime` (services and one-off commands) -> `test` (unit
+#   tests) and `smoke` (the isolated smoke stack). Only `test` and `smoke` contain the synthetic
+#   fixtures from scripts/smoke/fixtures/; `runtime` never does.
 # Why: code is baked into images, not bind-mounted, and uv runs only inside images, so the host
 #   needs nothing but Docker, git and just (docs/adr/0003-packaging-compose-just-uv.md). One
 #   image serves every Dagster service (docs/adr/0008-orchestration-dagster.md) and runs dlt
@@ -22,15 +24,18 @@
 #     - dagster-daemon     (target runtime) `dagster-daemon run -w /opt/dagster/home/workspace.yaml`
 #     - pipelines          (target runtime, profile "jobs") one-off `plumber ...` commands
 #     - pipelines-test     (target test, profile "test") `pytest -q`
+#     - smoke stack        (target smoke) the three Dagster services of the isolated smoke
+#                          project (scripts/smoke/compose.smoke.yaml), as plumber-pipelines:smoke
 # Used by: compose.yaml (`x-pipelines-image` anchor: image plumber-pipelines:dev, target runtime;
 #   and the pipelines-test service: image plumber-pipelines:test, target test). The justfile
-#   builds it through `just up`, `just tenants`, `just ingest`, `just dbt` (all `--build`) and
-#   `just test`.
+#   builds it through `just up`, `just tenants`, `just ingest`, `just dbt` (all `--build`),
+#   `just test` and `just smoke`.
 # Uses: pipelines/pyproject.toml, pipelines/uv.lock, pipelines/README.md (the package readme,
 #   needed to build the package), pipelines/src, pipelines/dagster.yaml,
-#   pipelines/workspace.yaml, pipelines/tests, transform/ (the dbt project). The repo-root
-#   .dockerignore keeps .env, docs/ and tenants/ out of the build context: tenant files are
-#   never baked in; compose mounts them read-only at /opt/plumber/tenants at run time.
+#   pipelines/workspace.yaml, pipelines/tests, transform/ (the dbt project), config/ (platform
+#   defaults and the tenant template), scripts/smoke/fixtures/ (test and smoke stages only).
+#   The repo-root .dockerignore keeps .env, docs/ and tenants/ out of the build context:
+#   tenant files are never baked in; compose mounts them read-only at /opt/plumber/tenants.
 
 # --- base: Python, uv and shared settings -------------------------------------------------
 FROM python:3.12.16-slim-trixie AS base
@@ -87,6 +92,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Instance config (dagster.yaml) and workspace (workspace.yaml) go into $DAGSTER_HOME. The
 # webserver and daemon are started with `-w /opt/dagster/home/workspace.yaml` (compose.yaml).
 COPY pipelines/dagster.yaml pipelines/workspace.yaml /opt/dagster/home/
+# Platform defaults (and the blank tenant template, for reference). plumber.tenants reads
+# PLUMBER_DEFAULTS_FILE; private tenant files are mounted at run time, never copied.
+COPY config /opt/plumber/config
+ENV PLUMBER_DEFAULTS_FILE=/opt/plumber/config/defaults.yaml
 # dbt project. Owned by the runtime user: dbt writes target/ and logs/ next to it.
 COPY --chown=plumber:plumber transform /opt/plumber/transform
 USER plumber
@@ -97,24 +106,54 @@ USER plumber
 # must still be a valid tenant id, because transform/macros/generate_schema_name.sql
 # validates it while parsing. The result, transform/target/manifest.json, is what
 # `DbtProject(...).manifest_path` in definitions.py points at; this is why dbt changes need
-# an image rebuild (ADR 0008).
-RUN WAREHOUSE_HOST=unused WAREHOUSE_DB=unused WAREHOUSE_USER=unused \
-    DBT_ENV_SECRET_WAREHOUSE_PASSWORD=unused \
-    dbt parse --quiet --vars '{tenant: manifest_build}'
+# an image rebuild (ADR 0008). The production project has no models in Phase 0, so the
+# manifest lists none and definitions.py defines no dbt assets.
+# Build-time only (ARG, not ENV), redeclared in each stage that parses.
+ARG DBT_PARSE_ENV="WAREHOUSE_HOST=unused WAREHOUSE_DB=unused WAREHOUSE_USER=unused DBT_ENV_SECRET_WAREHOUSE_PASSWORD=unused"
+RUN env $DBT_PARSE_ENV dbt parse --quiet --vars '{tenant: manifest_build}'
 # Default command only prints help; every compose service sets its own command, and the
 # justfile runs `plumber <subcommand>` in the `pipelines` service.
 CMD ["plumber", "--help"]
 
-# Test: runtime plus dev dependencies and the tests.
-# Built for the pipelines-test service (`just test`). Inherits the runtime stage, including
-# the baked dbt manifest, which tests/test_definitions.py needs to load the code location.
+# Test: runtime plus dev dependencies, the tests and the synthetic fixtures.
+# Built for the pipelines-test service (`just test`). Layout (see pipelines/tests/conftest.py):
+#   /opt/plumber/fixtures/sources     the plumber_fixtures package (on PYTHONPATH)
+#   /opt/plumber/fixtures/tenants     the fixture tenant files
+#   /opt/plumber/fixture-transform    a copy of transform/ plus the fixture dbt models, parsed
+#   /opt/plumber/tenants              empty: the module-level code location is the
+#                                     zero-tenant baseline (PLUMBER_TENANTS_DIR in compose.yaml)
+# The production project at /opt/plumber/transform keeps its own (model-free) manifest.
 # Switches to root only to install the dev group (pytest, dlt[duckdb]) into /opt/venv.
 FROM runtime AS test
+ARG DBT_PARSE_ENV="WAREHOUSE_HOST=unused WAREHOUSE_DB=unused WAREHOUSE_USER=unused DBT_ENV_SECRET_WAREHOUSE_PASSWORD=unused"
 USER root
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked
+COPY scripts/smoke/fixtures/sources /opt/plumber/fixtures/sources
+COPY scripts/smoke/fixtures/tenants /opt/plumber/fixtures/tenants
+COPY --chown=plumber:plumber transform /opt/plumber/fixture-transform
+COPY --chown=plumber:plumber scripts/smoke/fixtures/transform /opt/plumber/fixture-transform
+RUN mkdir -p /opt/plumber/tenants
 COPY pipelines/tests ./tests
+ENV PYTHONPATH=/opt/plumber/fixtures/sources
 USER plumber
+RUN cd /opt/plumber/fixture-transform \
+ && env $DBT_PARSE_ENV dbt parse --quiet --project-dir . --vars '{tenant: manifest_build}'
 # pytest picks up its settings (testpaths, filterwarnings) from [tool.pytest.ini_options] in
 # pyproject.toml. dlt loads go to DuckDB in a temp folder; no database or network needed.
 CMD ["pytest", "-q"]
+
+# Smoke: the runtime image plus the synthetic fixture source and dbt models, for the isolated
+# smoke stack only (scripts/smoke/compose.smoke.yaml, image plumber-pipelines:smoke). The
+# fixture models are copied over the dbt project and the manifest is rebuilt, so the smoke
+# stack runs the production macros and layer config on synthetic models.
+# PLUMBER_EXTRA_SOURCE_MODULES registers the fixture source (plumber/sources/registry.py).
+FROM runtime AS smoke
+ARG DBT_PARSE_ENV="WAREHOUSE_HOST=unused WAREHOUSE_DB=unused WAREHOUSE_USER=unused DBT_ENV_SECRET_WAREHOUSE_PASSWORD=unused"
+USER root
+COPY scripts/smoke/fixtures/sources /opt/plumber/fixtures/sources
+COPY --chown=plumber:plumber scripts/smoke/fixtures/transform /opt/plumber/transform
+ENV PYTHONPATH=/opt/plumber/fixtures/sources \
+    PLUMBER_EXTRA_SOURCE_MODULES=plumber_fixtures.synthetic
+USER plumber
+RUN env $DBT_PARSE_ENV dbt parse --quiet --vars '{tenant: manifest_build}'

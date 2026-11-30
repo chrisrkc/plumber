@@ -1,4 +1,4 @@
-# Plumber v0 stack. Start with `just up` (or `docker compose up -d --build --wait`).
+# Plumber stack. Start with `just up` (or `docker compose up -d --build --wait`).
 # Every host port is bound to 127.0.0.1. Data lives in named volumes, not bind mounts.
 #
 # What: the Docker Compose definition of every Plumber service: Postgres, the three Dagster
@@ -15,10 +15,16 @@
 #     ${VAR} interpolation only. There is no `env_file:`, so a container sees only the
 #     variables listed under its own `environment:` below.
 #   - Build files: pipelines/Dockerfile (context: repo root, so the root .dockerignore
-#     applies), semantic/Dockerfile, serving/Dockerfile, scripts/smoke/Dockerfile.
+#     applies), semantic/Dockerfile, serving/Dockerfile.
 #   - Bind mounts (read-only config only): infra/postgres/init/ and the tenants folder
-#     (TENANTS_DIR, default ./tenants). The uv-lock tool also mounts the Python projects.
+#     (TENANTS_DIR, default ./tenants, which holds no tenant files: point it at a private
+#     folder). The uv-lock tool also mounts the Python projects.
 #   - Named volumes: pgdata, dagster_storage.
+#
+# The smoke test is not defined here: it runs in its own Compose project (plumber-smoke)
+# from scripts/smoke/compose.smoke.yaml layered over this file, with its own volumes,
+# settings and synthetic fixtures, so it never touches this stack (`just smoke`;
+# docs/adr/0015-test-isolation-and-empty-catalogue.md).
 #
 # Networking: all services share the project's default network (plumber_default) and reach
 # each other by service name (postgres:5432, dagster-code:4266, dagster-webserver:3000,
@@ -28,6 +34,7 @@
 # empty; `${VAR:-default}` falls back to the default.
 
 # Project name: prefixes container, network and volume names (e.g. volume plumber_pgdata).
+# `docker compose -p <name>` and the smoke overlay's own `name:` override it.
 name: plumber
 
 # --- Shared fragments ------------------------------------------------------------------
@@ -66,10 +73,10 @@ x-tenants-volume: &tenants-volume ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants
 services:
   # --- Storage ---------------------------------------------------------------------------
   # Postgres 18 (ADR 0004): the only warehouse. Database `warehouse` holds every tenant's
-  # <tenant>_raw/_staging/_intermediate/_marts schemas; database `dagster` holds Dagster's
+  # <tenant>_bronze/_silver/_gold schemas (ADR 0012); database `dagster` holds Dagster's
   # run, event and schedule storage. Clients: dagster-code and pipelines (as plumber),
   # dagster-webserver and dagster-daemon (as dagster, via pipelines/dagster.yaml), cube (as
-  # cube_reader), smoke (as plumber, read-only queries), and you via `just psql` (superuser).
+  # cube_reader), and you via `just psql` (superuser).
   postgres:
     image: postgres:18.7
     restart: unless-stopped
@@ -131,8 +138,8 @@ services:
       DAGSTER_WEBSERVER_PORT: "3000"
       PLUMBER_DAGSTER_UI_URL: http://localhost:${DAGSTER_PORT:-3000}
     volumes:
-      # Tenant files define the partitions (one per tenant); a new or removed file needs a
-      # code location reload.
+      # Tenant files define the partitions (one per tenant; none if the folder is empty); a
+      # new or removed file needs `just reload-tenants` (`up` doesn't notice changed files).
       - *tenants-volume
       # Step outputs and compute logs (pipelines/dagster.yaml), shared with the webserver so
       # the UI can show logs of runs executed here.
@@ -149,8 +156,8 @@ services:
       start_period: 30s
 
   # UI and GraphQL API. Queues runs; doesn't execute them.
-  # Published on http://localhost:3000 (DAGSTER_PORT). Clients: your browser, `just pipeline`
-  # (from dagster-code) and the smoke test (DAGSTER_URL), both via GraphQL. No warehouse
+  # Published on http://localhost:3000 (DAGSTER_PORT). Clients: your browser and
+  # `just pipeline` (from dagster-code), via GraphQL. No warehouse
   # credentials: only DAGSTER_PG_PASSWORD for its own metadata database.
   dagster-webserver:
     <<: *pipelines-image
@@ -199,12 +206,13 @@ services:
       start_period: 45s
 
   # --- Semantic layer ------------------------------------------------------------------------
-  # Cube: REST API on 4000. Reads <tenant>_marts as the read-only cube_reader role; the
+  # Cube: REST API on 4000. Reads <tenant>_gold as the read-only cube_reader role; the
   # tenant comes from the signed API token (semantic/cube.js).
-  # ADR 0009. Image plumber-cube:dev is cubejs/cube with semantic/cube.js, semantic/model/
-  # and semantic/tools/ baked in (semantic/Dockerfile). Clients: the mcp service, the smoke
-  # test, `just metric` / `just cube-token` (semantic/tools/, run inside this container),
-  # and local tools on http://localhost:4000 holding a token.
+  # ADR 0009, 0012. Image plumber-cube:dev is cubejs/cube with semantic/cube.js,
+  # semantic/model/ (no cubes or views in Phase 0: an empty catalogue) and semantic/tools/
+  # baked in (semantic/Dockerfile). Clients: the mcp service, `just metric` /
+  # `just cube-token` (semantic/tools/, run inside this container), and local tools on
+  # http://localhost:4000 holding a token.
   cube:
     image: plumber-cube:dev
     build:
@@ -212,7 +220,7 @@ services:
     restart: unless-stopped
     environment:
       # Warehouse connection as cube_reader: CONNECT on `warehouse` (01-init.sql) plus USAGE
-      # and SELECT on <tenant>_marts only (granted by dbt, transform/dbt_project.yml).
+      # and SELECT on <tenant>_gold only (granted by dbt, transform/dbt_project.yml).
       CUBEJS_DB_TYPE: postgres
       CUBEJS_DB_HOST: postgres
       CUBEJS_DB_PORT: "5432"
@@ -220,16 +228,16 @@ services:
       CUBEJS_DB_USER: cube_reader
       CUBEJS_DB_PASS: ${CUBE_DB_PASSWORD:?Missing in .env}
       # HS256 key that checkAuth in semantic/cube.js uses to verify every API token. Whoever
-      # holds it can mint a token for any tenant; only cube, mcp and smoke get it.
+      # holds it can mint a token for any tenant; only cube and mcp get it.
       CUBEJS_API_SECRET: ${CUBE_API_SECRET:?Missing in .env - run `just up` to add it from .env.example}
       # Off by default: dev mode serves the Playground but also shows private cubes to clients.
       # It also lets any local client that reaches the port mint a token for any tenant.
       CUBEJS_DEV_MODE: ${CUBE_DEV_MODE:-false}
-      # No pre-aggregations in v0, so no Cube Store: cache and queue in memory.
+      # No pre-aggregations, so no Cube Store: cache and queue in memory.
       CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
       CUBEJS_TELEMETRY: "false"
       # semantic/cube.js lists <tenant>.yaml files here and rejects (403) tokens whose
-      # tenant has no config file.
+      # tenant has no config file (every token, when the folder is empty).
       PLUMBER_TENANTS_DIR: /cube/tenants
     ports:
       - "127.0.0.1:${CUBE_PORT:-4000}:4000"
@@ -250,9 +258,10 @@ services:
   # --- Serving ---------------------------------------------------------------------------------
   # MCP server: streamable HTTP at http://localhost:8000/mcp, one tool (get_metric). Bound to
   # one tenant here; clients can't choose another. Talks only to Cube, never to Postgres.
-  # ADR 0010. Code in serving/ (package plumber_mcp; settings read in
-  # serving/src/plumber_mcp/config.py). Clients: AI clients on the host (e.g. Claude Code),
-  # `just mcp-check` (inside this container) and the smoke test (MCP_URL).
+  # With MCP_TENANT empty it runs unconfigured: healthy, but every call says no tenant is set.
+  # ADR 0010, 0015. Code in serving/ (package plumber_mcp; settings read in
+  # serving/src/plumber_mcp/config.py). Clients: AI clients on the host (e.g. Claude Code)
+  # and `just mcp-check` (inside this container).
   mcp:
     image: plumber-mcp:dev
     build:
@@ -261,13 +270,14 @@ services:
     restart: unless-stopped
     environment:
       # The one tenant this server answers for (MCP_TENANT in .env). Never a tool argument.
-      PLUMBER_MCP_TENANT: ${MCP_TENANT:-demo_alpha}
+      # Empty (the default) means no tenant configured.
+      PLUMBER_MCP_TENANT: ${MCP_TENANT:-}
       # Cube over the container network; the server signs a short-lived token for its
       # tenant with CUBE_API_SECRET on every request. No database credentials at all.
       CUBE_API_URL: http://cube:4000/cubejs-api/v1
       CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in .env - run `just up` to add it from .env.example}
       # Host headers accepted (DNS-rebinding protection): the published port, and other
-      # containers on this network (the smoke test).
+      # containers on this network (mcp:*, used by the smoke stack's test client).
       MCP_ALLOWED_HOSTS: localhost:*,127.0.0.1:*,mcp:*
     ports:
       - "127.0.0.1:${MCP_PORT:-8000}:8000"
@@ -304,9 +314,11 @@ services:
         condition: service_healthy
 
   # Unit tests (`just test`). No database: dlt loads go to DuckDB.
-  # `test` stage of pipelines/Dockerfile: runtime plus dev dependencies and
-  # pipelines/tests, running pytest. Always mounts the committed ./tenants (demo tenants),
-  # not TENANTS_DIR, so the tests see a known set of tenants.
+  # `test` stage of pipelines/Dockerfile: runtime plus dev dependencies, pipelines/tests and
+  # the synthetic fixtures (scripts/smoke/fixtures/), running pytest. No tenants folder is
+  # mounted: PLUMBER_TENANTS_DIR is an empty folder in the image, so the module-level code
+  # location is the zero-tenant baseline, and tests that need tenants use the fixtures. Your
+  # private tenant configs never enter this container.
   pipelines-test:
     image: plumber-pipelines:test
     build:
@@ -317,7 +329,6 @@ services:
     environment:
       PLUMBER_TENANTS_DIR: /opt/plumber/tenants
     volumes:
-      - ./tenants:/opt/plumber/tenants:ro
       # The other copies of the tenant id rule, read by tests/test_tenant_id_rule.py to check
       # they all match tenants.py (the dbt macro is already in the image). Single files,
       # read-only, so nothing else from the repo (such as .env) enters the container.
@@ -333,45 +344,6 @@ services:
       context: ./serving
       target: test
     profiles: ["test"]
-
-  # Whole-stack smoke test (`just smoke`): runs the pipeline twice and checks every layer,
-  # from raw tables to the MCP answer. Shares no code with the services it checks.
-  # Image from scripts/smoke/Dockerfile; runs scripts/smoke/smoke_test.py. It talks to each
-  # service the way an outside client would: Postgres as plumber (to compute independent
-  # SQL totals), Dagster's GraphQL API, Cube's REST API (it signs its own tokens, so it
-  # needs CUBE_API_SECRET) and the MCP endpoint. PLUMBER_MCP_TENANT tells it which tenant
-  # the mcp service answers for; the tenants folder tells it which tenants to run.
-  smoke:
-    image: plumber-smoke:dev
-    build:
-      context: ./scripts/smoke
-    profiles: ["test"]
-    environment:
-      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
-      WAREHOUSE_HOST: postgres
-      WAREHOUSE_PORT: "5432"
-      WAREHOUSE_DB: warehouse
-      WAREHOUSE_USER: plumber
-      WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
-      DAGSTER_URL: http://dagster-webserver:3000
-      CUBE_API_URL: http://cube:4000/cubejs-api/v1
-      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in .env}
-      # Host header mcp:8000 is accepted because MCP_ALLOWED_HOSTS includes mcp:*.
-      MCP_URL: http://mcp:8000/mcp
-      PLUMBER_MCP_TENANT: ${MCP_TENANT:-demo_alpha}
-      # How long each pipeline run may take before the smoke test fails (seconds).
-      SMOKE_PIPELINE_TIMEOUT: ${SMOKE_PIPELINE_TIMEOUT:-900}
-    volumes:
-      - *tenants-volume
-    depends_on:
-      # Wait until the services it checks are healthy (webserver to submit runs, daemon to
-      # start them, mcp, which in turn waits for cube and postgres).
-      dagster-webserver:
-        condition: service_healthy
-      dagster-daemon:
-        condition: service_healthy
-      mcp:
-        condition: service_healthy
 
   # Re-locks Python dependencies (`just lock`): pipelines, serving and the smoke test.
   # uv runs only in containers (ADR 0003). The three projects are bind-mounted read-write,
@@ -390,7 +362,8 @@ services:
     command: ["sh", "-c", "uv lock --directory pipelines && uv lock --directory serving && uv lock --directory smoke"]
 
 # Named volumes, managed by Docker (not bind mounts; ADR 0003). `just down` keeps them;
-# `just nuke` (down -v) deletes them.
+# `just nuke` (down -v) deletes them. The smoke project has its own, separately named copies
+# (plumber-smoke_pgdata, ...), labelled org.plumber.smoke=true.
 volumes:
   # Postgres data directory: every tenant's data and Dagster's run history.
   pgdata:

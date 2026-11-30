@@ -6,10 +6,11 @@
 # Why: the smoke test checks the running stack from the outside, so it has its own image and
 #   its own uv project and shares no code with the services (AGENTS.md repo map; ADR 0003 for
 #   images and uv). The first line above is a BuildKit parser directive and must stay first.
-# Component: Docker build, run by `just smoke` (`docker compose run --rm --build smoke`);
-#   the container then runs once against the running stack and is removed.
-# Used by: compose.yaml (service `smoke`, build context ./scripts/smoke, image
-#   plumber-smoke:dev, profile test).
+# Component: Docker build, run by `just smoke` (`docker compose ... run --rm --build smoke`
+#   in the isolated plumber-smoke project); the container runs once against the smoke stack
+#   and is removed.
+# Used by: scripts/smoke/compose.smoke.yaml (service `smoke`, build context ./scripts/smoke,
+#   image plumber-smoke:smoke, profile smoke).
 # Uses: scripts/smoke/pyproject.toml and uv.lock (dependencies), scripts/smoke/smoke_test.py
 #   (the test), base image python:3.12.16-slim-trixie and the uv binary from
 #   ghcr.io/astral-sh/uv:0.13.10, both pinned to a tag. Same layout as serving/Dockerfile.

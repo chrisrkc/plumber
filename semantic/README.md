@@ -6,22 +6,28 @@ The Cube semantic layer: metrics defined once, queried per tenant. Built into th
 | Path | What |
 |---|---|
 | `cube.js` | Tenancy: the API token's `tenant` picks the schema; unknown or invalid tenants are refused. |
-| `model/cubes/` | Private cubes over `<tenant>_marts` tables. |
-| `model/views/` | Public views: the only members API clients and the MCP server see. |
-| `tools/` | `token.js` (API token for a tenant), `query.js` (metric by period). |
+| `model/cubes/` | Private cubes over `<tenant>_gold` tables. Empty in Phase 0. |
+| `model/views/` | Public views: the only members API clients and the MCP server see. Empty in Phase 0. |
+| `tools/` | `token.js` (API token for a tenant), `query.js` (catalogue, or one metric by period). |
 
 ```powershell
-just metric demo_alpha            # invoiced revenue by month, through the REST API
-just metric demo_alpha quarter
-just cube-token demo_alpha        # a 60-minute token for your own API calls
+just metric <tenant>                              # list the tenant's metrics (none yet)
+just metric <tenant> <view>.<measure> quarter     # one metric by period
+just cube-token <tenant>                          # a 60-minute token for your own API calls
 ```
 
-Add a metric: add a measure to a cube in `model/cubes/`, include it in a view in
-`model/views/`, then `just up` (the model is baked into the image).
+With no cubes or views, Cube starts normally and `/meta` returns an empty catalogue for a
+valid tenant; tokens for unknown or invalid tenants still get 403. No placeholder metric is
+shipped (`docs/adr/0015-test-isolation-and-empty-catalogue.md`).
+
+Add a metric (from Phase 3): add a cube over a Gold model in `model/cubes/` (private, every
+measure with a description and `meta.unit`), include it in a view in `model/views/`, then
+`just up` (the model is baked into the image). The synthetic test model in
+`scripts/smoke/fixtures/semantic/model/` shows the shape.
 
 Dev mode (Cube's Playground at http://localhost:4000) is off by default because it also
 exposes private cubes to every API client, and its `/playground/token` endpoint signs a
 token for any tenant without authentication. Set `CUBE_DEV_MODE=true` in `.env` and
 `just up` to turn it on while working on the model, then turn it off again. In the
-Playground, click **Add Security Context** and enter `{ "tenant": "demo_alpha" }`;
+Playground, click **Add Security Context** and enter `{ "tenant": "<tenant id>" }`;
 without a tenant every request gets 403. Design: `docs/adr/0009-semantic-layer-cube.md`.

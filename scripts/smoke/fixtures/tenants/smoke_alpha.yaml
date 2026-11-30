@@ -1,0 +1,19 @@
+# Fixture tenant for the isolated smoke stack and unit tests. Synthetic data only.
+#
+# What: a test-only tenant that loads the synthetic fixture source, with its own timezone.
+# Why: platform tests run on synthetic fixtures, never on production tenants or demo data
+#   (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+# Component: mounted read-only as the tenants folder of the smoke stack
+#   (scripts/smoke/compose.smoke.yaml); copied into the pipelines test image.
+# Used by: scripts/smoke/smoke_test.py (one Dagster run per tenant file; the MCP servers of
+#   the smoke stack answer for smoke_alpha), pipelines/tests/.
+# Uses: the synthetic source (scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py).
+id: smoke_alpha
+name: Smoke test tenant alpha (synthetic)
+timezone: Europe/Dublin
+sources:
+  synthetic:
+    seed: 1
+    items: 12
+    days: 120
+    start_date: 2025-01-01

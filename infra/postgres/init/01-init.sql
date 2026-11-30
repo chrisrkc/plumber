@@ -21,7 +21,7 @@
 --   documented in .env.example). Roles created here are used by: plumber in
 --   pipelines/src/plumber/ingest.py (dlt) and transform/profiles.yml (dbt); dagster in
 --   pipelines/dagster.yaml; cube_reader in the cube service (compose.yaml) and the grants in
---   transform/dbt_project.yml and transform/macros/grant_schema_usage.sql.
+--   transform/dbt_project.yml and transform/macros/grant_gold_usage.sql.
 --
 -- Changing a password in .env later does NOT update the role: this file never runs again.
 -- Either run ALTER ROLE with the new password as the superuser (`just psql`), or delete the
@@ -35,23 +35,25 @@
 \getenv cube_pw CUBE_DB_PASSWORD
 
 -- plumber: writes the warehouse (dlt loads, dbt builds).
--- Owner of the warehouse database (below), which lets it create the <tenant>_raw, _staging,
--- _intermediate and _marts schemas the first time dlt or dbt runs for a tenant. Used by
--- dagster-code, the one-off pipelines service and the smoke test.
+-- Owner of the warehouse database (below), which lets it create a tenant's schemas the first
+-- time dlt or dbt runs for it: the layers <tenant>_bronze (dlt), <tenant>_silver and
+-- <tenant>_gold (dbt), and the technical <tenant>_bronze_staging (dlt) and <tenant>_audit
+-- (dbt tests) (ADR 0012). Used by dagster-code, the one-off pipelines service and the smoke
+-- test.
 CREATE ROLE plumber LOGIN PASSWORD :'plumber_pw';
 -- dagster: owns Dagster's run, event and schedule storage.
 -- Used by dagster-code, dagster-webserver and dagster-daemon (pipelines/dagster.yaml).
 -- Dagster creates its own tables in the dagster database on first start. It cannot
 -- connect to warehouse (see the REVOKE below).
 CREATE ROLE dagster LOGIN PASSWORD :'dagster_pw';
--- cube_reader: read-only. dbt grants it SELECT on <tenant>_marts only.
--- Used by the cube service. Here it only gets CONNECT on warehouse; dbt adds USAGE on each
--- <tenant>_marts schema (on-run-end hook) and SELECT on each mart table (+grants) after
--- every build. Staging, intermediate and raw schemas stay unreadable to it. Tenant
+-- cube_reader: read-only. dbt grants it access to <tenant>_gold only.
+-- Used by the cube service. Here it only gets CONNECT on warehouse; dbt adds USAGE on the
+-- exact <tenant>_gold schema (on-run-end hook) and SELECT on each Gold table (+grants) after
+-- every build. Bronze, Silver and the technical schemas stay unreadable to it. Tenant
 -- separation at read time is Cube's job (the tenant in the API token picks the schema).
 CREATE ROLE cube_reader LOGIN PASSWORD :'cube_pw';
 
--- warehouse: every tenant's data, one schema per tenant and layer (ADR 0005).
+-- warehouse: every tenant's data, one schema per tenant and layer (ADR 0005, ADR 0012).
 CREATE DATABASE warehouse OWNER plumber;
 -- dagster: Dagster's instance storage (runs, events, schedules), kept apart from tenant data.
 CREATE DATABASE dagster OWNER dagster;

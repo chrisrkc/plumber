@@ -8,33 +8,29 @@ This file is canonical; `CLAUDE.md` only imports it.
 Plumber: an open-source, containerised data platform. It ingests data per tenant,
 models it, defines metrics in a semantic layer and serves them to AI clients over MCP.
 
-    dlt → Postgres <tenant>_raw → dbt → <tenant>_marts → Cube → MCP server → AI client
-    (orchestrated by Dagster, one partition per tenant)
+    dlt → <tenant>_bronze → dbt → <tenant>_silver → <tenant>_gold → Cube → MCP server → AI client
+    (Postgres; orchestrated by Dagster, one partition per tenant)
 
 ## Build status
 
-v0 (the plumbing, dummy data only) is complete: all checkpoints below are built and pass
-`just smoke` from a fresh clone. Real sources start with v0.1.
-
-- [x] 1. Conventions + Postgres
-- [x] 2. Tenants + dummy ingestion (dlt)
-- [x] 3. dbt models
-- [x] 4. Dagster
-- [x] 5. Cube
-- [x] 6. MCP server
-- [x] 7. Smoke test + clean-clone proof
+v0 (the plumbing) is complete. v0.1 (football analytics, one private research tenant) is in
+progress, in phases planned outside this repo. Phase 0 resets the platform: the v0 demo
+tenants, fake-data source and demo models are gone; the platform ships no source, model or
+metric, runs with zero tenants and an empty catalogue, and is proven end to end on
+synthetic fixtures in an isolated smoke stack. Real sources start in Phase 1.
 
 ## Repo map
 
 | Path | What |
 |---|---|
-| `tenants/` | One YAML per tenant. Only demo tenants are committed. |
-| `pipelines/` | Python package `plumber`: dlt sources, Dagster definitions. |
-| `transform/` | dbt project: staging → intermediate → marts. |
-| `semantic/` | Cube config and data model. |
+| `config/` | Committed platform defaults (`defaults.yaml`) and the blank tenant template. |
+| `tenants/` | README only. Tenant files live in a private folder (`TENANTS_DIR`). |
+| `pipelines/` | Python package `plumber`: tenant config, source contract and registry, dlt ingestion, Dagster definitions. |
+| `transform/` | dbt project: Bronze source declarations, Silver and Gold models (none yet). |
+| `semantic/` | Cube config and data model (no cubes or views yet). |
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
-| `scripts/smoke/` | Whole-stack smoke test (own image; shares no code with the services). |
+| `scripts/smoke/` | Isolated smoke stack (overlay, env, own image) and every synthetic test fixture (`fixtures/`). |
 | `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change) and decision records in `adr/`. |
 
 ## Commands
@@ -47,19 +43,20 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Start the stack | `just up` |
 | Service status / logs | `just ps` / `just logs [service]` |
 | Open psql | `just psql [database]` |
-| Validate and list tenants | `just tenants` |
-| Load one tenant's sources (or all) | `just ingest demo_alpha` / `just ingest all` |
-| Run the pipeline in Dagster for all tenants (or one) | `just pipeline` / `just pipeline demo_alpha` |
+| Validate and list tenants and registered sources | `just tenants` |
+| Make Dagster re-read tenant files (recreates only the Dagster services) | `just reload-tenants` |
+| Load one tenant's enabled sources (or all) | `just ingest <tenant>` / `just ingest all` |
+| Run the pipeline in Dagster for all tenants (or one) | `just pipeline` / `just pipeline <tenant>` |
 | Dagster UI | http://localhost:3000 |
-| Metric by period, through Cube | `just metric demo_alpha [month\|quarter\|...]` |
-| Cube API token for a tenant | `just cube-token demo_alpha` (REST API on http://localhost:4000) |
+| Metric catalogue, or one metric by period, through Cube | `just metric <tenant> [view.measure] [month\|quarter\|...]` |
+| Cube API token for a tenant | `just cube-token <tenant>` (REST API on http://localhost:4000) |
 | MCP end-to-end check | `just mcp-check` (MCP endpoint: http://localhost:8000/mcp) |
-| Whole-stack smoke test (needs `just up`) | `just smoke` |
+| Whole-stack smoke test (isolated project `plumber-smoke`; no `just up` needed) | `just smoke` |
+| Remove a smoke stack left by a failed run / follow its logs | `just smoke-down` / `just smoke-logs` |
 | Unit tests | `just test` |
 | Re-lock Python dependencies | `just lock` |
-| dbt build + tests for one tenant (or all) | `just dbt demo_alpha` / `just dbt all` |
-| Any dbt command for a tenant | `just dbt demo_alpha test --select marts` |
-| Whole-stack test | `just smoke` |
+| dbt build + tests for one tenant (or all) | `just dbt <tenant>` / `just dbt all` |
+| Any dbt command for a tenant | `just dbt <tenant> test --select gold` |
 | Stop / stop and wipe volumes | `just down` / `just nuke` |
 
 Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw command.
@@ -70,34 +67,56 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 - **Tenants:** id matches `^[a-z][a-z0-9_]{1,30}$` and doesn't start with `pg_`. The rule
   lives in `pipelines/src/plumber/tenants.py`, with copies in the dbt schema macro,
   `semantic/cube.js`, the MCP server's `config.py` and the smoke test; change them together
-  (`pipelines/tests/test_tenant_id_rule.py` fails otherwise). Schemas: `<tenant>_raw`,
-  `<tenant>_staging`, `<tenant>_intermediate`, `<tenant>_marts`. Never hard-code
-  a tenant; it comes from config or the Dagster partition.
+  (`pipelines/tests/test_tenant_id_rule.py` fails otherwise). Never hard-code a tenant; it
+  comes from config or the Dagster partition. Zero tenants is a valid state.
+- **Tenant config (ADR 0013):** `config/defaults.yaml` (committed) < `<TENANTS_DIR>/<id>.yaml`
+  (private, outside the repo). Mappings merge, lists and scalars replace. Unknown keys are
+  errors. Errors never echo values. No tenant file is ever committed; tests use the fixtures.
+- **Layers (ADR 0012):** schemas `<tenant>_bronze` (dlt), `<tenant>_silver` and
+  `<tenant>_gold` (dbt); technical: `<tenant>_bronze_staging` (dlt) and `<tenant>_audit` (dbt
+  tests). The layer list lives in `tenants.py` (`Layer`) and the dbt macro (`model_layers`);
+  the same test keeps them in step.
+- **Sources (ADR 0014):** a source is a module with a module-level `SOURCE = SourceSpec(...)`
+  (typed `SourceConfig`, `TableSpec`s, `build`), listed in
+  `plumber/sources/registry.py` `BUILTIN_SOURCE_MODULES`. Don't add source-specific code to
+  the CLI, `ingest.py` or `definitions.py`. Bronze tables are `<tenant>_bronze.<source>_<table>`,
+  loaded with `merge` on the declared primary key so reruns never duplicate rows. Secrets
+  only as `SecretEnvName` fields (an env var name). No fake or demo source in production.
 - **Orchestration:** every Dagster asset is partitioned by tenant. Assets call the same
-  functions as the CLI (`ingest_tenant`, dbt with the tenant var); don't fork the logic.
-  A new or removed tenant file needs a code location reload.
-- **Raw tables:** `<tenant>_raw.<source>_<table>`, loaded by dlt with `merge` on a primary
-  key so reruns never duplicate rows. Declare column types in the source.
+  functions as the CLI (`ingest_source`, dbt with the tenant var); don't fork the logic.
+  `build_definitions` leaves out what has nothing to do (no sources: no ingest assets; no
+  models: no dbt assets; no assets: no job or schedules). A new or removed tenant file, or a
+  changed `timezone`, needs `just reload-tenants` (between runs); `just up` doesn't recreate
+  Dagster for changed file contents, only for a changed `TENANTS_DIR`.
 - **dbt layers:**
-  - staging: one model per source table; rename and cast only. `stg_<source>__<table>`.
-  - intermediate: joins and business logic. `int_<entity>_<verb>`.
-  - marts: what Cube reads. `fct_` / `dim_`. Every model has tests on its keys.
+  - `models/bronze/<source>/`: source declarations only (`schema: "{{ var('tenant') }}_bronze"`).
+    dbt never writes Bronze; a model there fails to compile.
+  - `models/silver/`: cleaned, conformed entities (tables). Naming per the Phase 2 contract.
+  - `models/gold/`: what Cube reads (tables, `fct_` / `dim_`). Every model has tests on its keys.
   - Run dbt through `plumber dbt <tenant>` / `just dbt`, which sets the tenant var.
     Never hard-code a schema; `generate_schema_name` builds `<tenant>_<layer>`.
 - **The semantic layer is the only way out.** The MCP server calls Cube's API, never
   Postgres, and never accepts SQL. New metrics go in `semantic/`, not in MCP code.
-- **Cube model:** cubes are private (`public: false`) and read `<tenant>_marts` via
+- **Cube model:** cubes are private (`public: false`) and read `<tenant>_gold` via
   `COMPILE_CONTEXT.securityContext.tenant`; views in `semantic/model/views/` are the only
-  public surface. Every measure needs a description and its unit.
+  public surface. Every measure needs a description and its unit. No placeholder metrics:
+  an empty catalogue is a valid state (ADR 0015).
 - **Tenant isolation:** MCP gets its tenant from server config or auth, never from a
   tool argument. Cube reads the tenant from the JWT security context.
 - **Database roles:** `plumber` writes the warehouse, `dagster` owns Dagster's metadata
-  database, `cube_reader` only reads `*_marts`. Don't widen these.
+  database, `cube_reader` only reads `<tenant>_gold` (dbt grants `SELECT` and `USAGE` on the
+  exact Gold schema). Don't widen these.
 - **Secrets:** only in `.env` (git-ignored). `.env.example` lists every variable with
-  a safe dev value. Tenant configs name env vars, never hold values. Don't log secrets.
-- **MCP server:** one tenant per server (`MCP_TENANT`); tools never take a tenant or SQL.
-  Validate every name against Cube's catalogue before querying. Built on `mcp` 2.x
+  a safe dev value. Tenant configs name env vars, never hold values. Don't log secrets, and
+  don't print `.env`, the environment or an interpolated `docker compose config`.
+- **MCP server:** one tenant per server (`MCP_TENANT`, empty = unconfigured); tools never
+  take a tenant or SQL. Validate every name against Cube's catalogue before querying. No
+  tenant and no metrics are explicit tool errors, not crashes. Built on `mcp` 2.x
   (`MCPServer`, not the 1.x `FastMCP`).
+- **Tests (ADR 0015):** synthetic fixtures only, all under `scripts/smoke/fixtures/`, never in
+  production folders or images. `just smoke` runs in Compose project `plumber-smoke` with
+  `scripts/smoke/smoke.env` (never `.env`), no host ports and its own labelled volumes; it
+  starts fresh and cleans up only that project.
 - **Dependencies:** Python via uv with a committed `uv.lock` per project (`pipelines/`,
   `serving/`, `scripts/smoke/`); images pinned to a tag. Edit a `pyproject.toml`, then `just lock`; never
   hand-edit `uv.lock`.
@@ -110,10 +129,11 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 ## Rules
 
 - Ask before deleting files, dropping schemas or wiping volumes (including `just nuke`).
+  Never run `down -v` against the main project.
 - No client data, names or configs in this repo; it is public.
 - No tool-specific files or folders apart from `CLAUDE.md`.
 - Keep the MCP layer thin and swappable; the spec is still changing.
-- Done means tested: `just test` and `just smoke` pass, and `just smoke` still passes on a
-  fresh stack (`just nuke`, `just up`, `just pipeline`). Extend the smoke test when you add
-  a layer, a source or a metric.
+- Done means tested: `just test` and `just smoke` pass (`just smoke` always starts from a
+  fresh, isolated stack; never `just nuke` for testing). Extend the unit tests and the smoke
+  fixtures when you change a layer, the source contract or the serving rules.
 - Work in small steps; say what you verified and what you didn't.

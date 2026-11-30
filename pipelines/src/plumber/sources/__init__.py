@@ -1,12 +1,47 @@
-"""dlt sources. One module per source; each defines SOURCE_NAME and a dlt source.
+"""dlt sources: the source contract, the registry, and (from Phase 1) the source modules.
 
-What: package marker for plumber.sources. No code; v0 has one source module, dummy.py.
-Why: ingestion is done with dlt (docs/adr/0006-ingestion-dlt.md); each source lives in its own
-    module so its raw tables are named `<SOURCE_NAME>_<table>` and several sources can share
-    one `<tenant>_raw` schema.
+What: re-exports the public names of contract.py and registry.py, so a source module writes
+    `from plumber.sources import SourceConfig, SourceSpec, TableSpec, SecretEnvName`.
+Why: each source lives in its own module and describes itself with a SourceSpec (typed
+    config, Bronze tables, build function); the platform runs it into `<tenant>_bronze`
+    without source-specific code anywhere else
+    (docs/adr/0014-source-contract.md). No source module ships in
+    Phase 0; the synthetic test source lives in scripts/smoke/fixtures/sources/.
 Component: dlt ingestion, inside the plumber-pipelines image (dagster-code, pipelines and
     pipelines-test containers).
-Used by: plumber/ingest.py and plumber/definitions.py (`from plumber.sources import dummy`);
-    pipelines/tests/test_dummy_source.py (`from plumber.sources.dummy import ...`).
-Uses: nothing itself.
+Used by: plumber/tenants.py, plumber/ingest.py, plumber/definitions.py, plumber/cli.py, source
+    modules and pipelines/tests/.
+Uses: plumber.sources.contract, plumber.sources.registry.
 """
+
+from plumber.sources.contract import (
+    SecretEnvName,
+    SourceConfig,
+    SourceContext,
+    SourceContractError,
+    SourceSecretError,
+    SourceSpec,
+    TableSpec,
+    resolve_secret,
+)
+from plumber.sources.registry import (
+    BUILTIN_SOURCE_MODULES,
+    SourceRegistry,
+    default_registry,
+    registry_from_modules,
+)
+
+__all__ = [
+    "BUILTIN_SOURCE_MODULES",
+    "SecretEnvName",
+    "SourceConfig",
+    "SourceContext",
+    "SourceContractError",
+    "SourceRegistry",
+    "SourceSecretError",
+    "SourceSpec",
+    "TableSpec",
+    "default_registry",
+    "registry_from_modules",
+    "resolve_secret",
+]

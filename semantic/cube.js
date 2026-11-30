@@ -5,6 +5,8 @@
 // else gets 403 before a model is compiled or a query runs. The token's payload becomes
 // the security context; `tenant` picks the schema the data model reads (model/cubes/).
 // Each tenant gets its own compiled model and its own query queue and cache.
+// With no tenant files every token is refused; with no cubes or views (Phase 0) a valid
+// tenant gets an empty catalogue from /meta.
 //
 // What: Cube's configuration file. It decides who may query (checkAuth) and keeps every
 //   tenant's compiled model, query queue and cache apart.
@@ -20,12 +22,13 @@
 // Uses: env vars CUBEJS_API_SECRET (compose.yaml sets it from CUBE_API_SECRET in .env) and
 //   PLUMBER_TENANTS_DIR (compose.yaml mounts the tenants folder read-only at /cube/tenants);
 //   the tenant YAML files there (only their file names are read); the data model in
-//   model/cubes/*.yml, which reads `securityContext.tenant` to pick `<tenant>_marts`; the
+//   model/cubes/*.yml, which reads `securityContext.tenant` to pick `<tenant>_gold`; the
 //   node modules jsonwebtoken and @cubejs-backend/api-gateway that ship in the Cube image.
 //
 // Request flow: checkAuth (verify token, check tenant) -> contextToAppId (pick the tenant's
 // compiled model) -> queryRewrite (re-check tenant) -> contextToOrchestratorId (pick the
-// tenant's queue and cache) -> SQL against `<tenant>_marts` as the read-only cube_reader role.
+// tenant's queue and cache) -> SQL against `<tenant>_gold` as the read-only cube_reader role
+// (docs/adr/0012-medallion-schemas.md: Cube reads Gold only).
 
 const fs = require('fs');
 const path = require('path');
@@ -49,9 +52,17 @@ function forbidden(message) {
 
 // Tenant ids that have a config file (<id>.yaml) in the mounted tenants folder. Only the file
 // names matter here; the contents are for the pipelines. The folder is read on every call, so
-// adding or removing a tenant file takes effect without restarting Cube.
+// adding or removing a tenant file takes effect without restarting Cube. A missing folder
+// means no tenants (every token refused), not a server error.
 function knownTenants() {
-  return fs.readdirSync(TENANTS_DIR)
+  let names;
+  try {
+    names = fs.readdirSync(TENANTS_DIR);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return names
     .filter((name) => name.endsWith('.yaml'))
     .map((name) => path.basename(name, '.yaml'))
     .filter((name) => TENANT_ID.test(name));
@@ -102,7 +113,7 @@ module.exports = {
   // another tenant's request.
   contextToAppId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
   // Separate query queue and cache per tenant.
-  // So a cached result for one tenant is never served to another. In v0 the cache and queue
+  // So a cached result for one tenant is never served to another. The cache and queue
   // live in memory (CUBEJS_CACHE_AND_QUEUE_DRIVER=memory in compose.yaml; no Cube Store).
   contextToOrchestratorId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
   // Belt and braces: every query re-checks the tenant.
@@ -112,8 +123,8 @@ module.exports = {
     tenantOf(securityContext);
     return query;
   },
-  // Contexts for background refreshes (none run in v0: there are no pre-aggregations).
-  // One security context per known tenant, so a future refresh worker would compile and
-  // refresh each tenant's model separately.
+  // Contexts for background refreshes (none run: there are no pre-aggregations).
+  // One security context per known tenant (none with no tenant files), so a future refresh
+  // worker would compile and refresh each tenant's model separately.
   scheduledRefreshContexts: () => knownTenants().map((tenant) => ({ securityContext: { tenant } })),
 };

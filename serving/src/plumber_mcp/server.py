@@ -5,10 +5,16 @@ metric, an optional date range, a granularity and dimensions to group by; they n
 SQL and never choose the tenant. Metric and dimension names are checked against Cube's
 catalogue of public views before any query runs.
 
+Two states give a clear tool error instead of data, and the server stays healthy in both:
+no tenant configured (NO_TENANT), and a tenant whose catalogue has no metrics yet
+(no_metrics_message). A name missing from the cached catalogue triggers one refresh, so
+metrics added to Cube are accepted without a restart.
+
 What: Builds the MCPServer (instructions, the `get_metric` tool, a /health route) and runs it
     over streamable HTTP. main() is the `plumber-mcp` console script.
 Why: AI clients reach Plumber only through this server (ADR 0010,
-    docs/adr/0010-serving-mcp.md). It turns a metric request into a Cube query by member name,
+    docs/adr/0010-serving-mcp.md; unconfigured and empty-catalogue behaviour in
+    docs/adr/0015-test-isolation-and-empty-catalogue.md). It turns a metric request into a Cube query by member name,
     so metrics stay defined once in the semantic layer and clients never see SQL or another
     tenant's data (AGENTS.md: "The semantic layer is the only way out"; "MCP server").
 Component: the `mcp` container at run time (CMD ["plumber-mcp"] in serving/Dockerfile),
@@ -58,6 +64,23 @@ EARLIEST, LATEST = "1900-01-01", "2999-12-31"
 # schema, and other values (e.g. "hour") are refused before get_metric's body runs.
 Granularity = Literal["day", "week", "month", "quarter", "year"]
 
+# Tool error when the server has no tenant (MCP_TENANT empty).
+NO_TENANT = (
+    "No tenant is configured for this MCP server, so it has no data to answer from. "
+    "Set MCP_TENANT in .env to a tenant id that has a config file, then restart the "
+    "server (just up)."
+)
+
+
+def no_metrics_message(tenant: str) -> str:
+    # Tool error when the tenant's catalogue is empty (no public views in Cube yet).
+    return (
+        f"No metrics are defined yet for tenant {tenant}: the semantic layer has no public "
+        "views. Metrics appear here once Gold models and Cube views are added; no restart "
+        "is needed."
+    )
+
+
 # Server-level instructions, sent to the client when it connects.
 INSTRUCTIONS = (
     "Plumber answers questions about one business's figures from its semantic layer. "
@@ -89,19 +112,28 @@ class MetricResult(BaseModel):
     truncated: bool = Field(description=f"True if there were more than {MAX_ROWS} rows.")
 
 
-def describe_tool(catalogue: Catalogue | None) -> str:
+def describe_tool(catalogue: Catalogue | None, configured: bool = True) -> str:
     # The get_metric tool description: generic text plus, when the catalogue is known, one
     # "- <metric> (<unit>): <description>" line per metric with its group_by options and what
     # its dates mean. This is how a model learns what it can ask for. check.py parses the
     # "- " lines to find a metric to test with, so keep that format.
     # With no catalogue (Cube was down at startup) the text tells the model to call the tool
-    # anyway; the "Unknown metric" error then lists the metrics.
+    # anyway; the "Unknown metric" error then lists the metrics. With no tenant, or an empty
+    # catalogue, it says so. The description is written at startup; a call always reports
+    # the current state.
     text = (
         "Get a business metric from the semantic layer: a total, or values split by period "
         "(granularity) and/or by dimensions (group_by), optionally limited to a date range "
         "(inclusive). Data covers one business only."
     )
-    if catalogue is None or not catalogue.metrics:
+    if not configured:
+        return text + " This server has no tenant configured yet, so calls return no data."
+    if catalogue is not None and not catalogue.metrics:
+        return text + (
+            " No metrics were defined when the server started; call it with any metric "
+            "name to check again."
+        )
+    if catalogue is None:
         return text + " Call it with any metric name to get the list of available metrics."
     lines = [text, "", "Available metrics:"]
     for metric in catalogue.metrics.values():
@@ -123,14 +155,15 @@ def _number(value: Any) -> float | None:
 
 def build_server(
     settings: Settings,
-    cube: CubeClient,
+    cube: CubeClient | None,
     description: str | None = None,
     lifespan: Callable[[MCPServer], AbstractAsyncContextManager[Any]] | None = None,
 ) -> MCPServer:
     # Builds the server without starting it, so tests can wrap it in an in-process Client with
-    # a CubeClient that talks to a fake Cube. `description` is the tool description from
-    # describe_tool (main reads the catalogue once at startup to write it). `lifespan` is
-    # main's close_cube_on_shutdown; tests leave it out and close their own client.
+    # a CubeClient that talks to a fake Cube. `cube` is None when no tenant is configured.
+    # `description` is the tool description from describe_tool (main reads the catalogue once
+    # at startup to write it). `lifespan` is main's close_cube_on_shutdown; tests leave it out
+    # and close their own client.
     server = MCPServer(
         name="plumber", title="Plumber metrics", instructions=INSTRUCTIONS, lifespan=lifespan
     )
@@ -138,7 +171,7 @@ def build_server(
     @server.tool(
         name="get_metric",
         title="Get a business metric",
-        description=description or describe_tool(None),
+        description=description or describe_tool(None, configured=cube is not None),
         # Hints for clients: the tool changes nothing, repeating a call is safe, and it works
         # on a closed system (this tenant's metrics), not the open web.
         annotations=types.ToolAnnotations(
@@ -149,7 +182,7 @@ def build_server(
     # parameter and no SQL: the tenant comes from settings via the CubeClient's token
     # (check.py, the smoke test and test_server.py all assert this).
     async def get_metric(
-        metric: Annotated[str, Field(description="Metric name, e.g. invoiced_revenue.")],
+        metric: Annotated[str, Field(description="Metric name, from the tool description.")],
         start_date: Annotated[
             date | None, Field(description="First day to include, YYYY-MM-DD. Optional.")
         ] = None,
@@ -166,17 +199,26 @@ def build_server(
         ] = None,
     ) -> MetricResult:
         started = time.monotonic()
+        if cube is None or settings.tenant is None:
+            raise ToolError(NO_TENANT)
         # Validation first, against the cached catalogue of public views (cube.py). Nothing
         # is sent to /load until every name has been checked. Errors are raised as ToolError,
         # which the client sees as a tool result with is_error set, not a protocol failure.
         try:
             catalogue = await cube.catalogue()
+            member = catalogue.metric(metric)
+            if member is None:
+                # Not in the cached catalogue: refresh once, so a metric added to Cube since
+                # the last read is found (and an empty catalogue is checked again).
+                catalogue = await cube.catalogue(refresh=True)
+                member = catalogue.metric(metric)
         except CubeError as exc:
             raise ToolError(str(exc)) from exc
 
-        member = catalogue.metric(metric)
+        if not catalogue.metrics:
+            raise ToolError(no_metrics_message(settings.tenant))
         if member is None:
-            available = ", ".join(catalogue.metrics) or "none"
+            available = ", ".join(catalogue.metrics)
             raise ToolError(f"Unknown metric {metric!r}. Available metrics: {available}.")
 
         # group_by names must be dimensions of the metric's own view; duplicates are dropped
@@ -194,7 +236,7 @@ def build_server(
         if start_date and end_date and start_date > end_date:
             raise ToolError("start_date is after end_date.")
 
-        # The view's time dimension (finance.issued_date in v0) is what dates and periods
+        # The view's time dimension (its first `time` dimension) is what dates and periods
         # refer to.
         time_dim = catalogue.time_dimensions.get(member.view)
         uses_time = granularity is not None or start_date is not None or end_date is not None
@@ -241,7 +283,7 @@ def build_server(
         except CubeError as exc:
             raise ToolError(str(exc)) from exc
 
-        # Reshape Cube's rows ("finance.issued_date.quarter", "finance.status", ...) into the
+        # Reshape Cube's rows ("<view>.<time dim>.quarter", "<view>.<dim>", ...) into the
         # short keys of MetricResult: period (date part only), the group_by names, value.
         truncated = len(data) > MAX_ROWS
         rows: list[dict[str, str | float | None]] = []
@@ -280,10 +322,11 @@ def build_server(
         )
 
     # Plain HTTP route next to /mcp, for the compose healthcheck and the smoke test. It does
-    # not call Cube.
+    # not call Cube, so the server is healthy whether or not a tenant or metrics exist;
+    # `tenant_configured` tells the states apart.
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok"})
+        return JSONResponse({"status": "ok", "tenant_configured": settings.tenant is not None})
 
     return server
 
@@ -326,40 +369,54 @@ def close_cube_on_shutdown(
     return lifespan
 
 
+def transport_security(settings: Settings) -> TransportSecuritySettings:
+    """DNS-rebinding protection: requests whose Host header doesn't match MCP_ALLOWED_HOSTS, or
+    whose Origin header (sent by browsers) isn't http://<an allowed host>, are refused. This
+    stops a web page in the user's browser from reaching this local server under another
+    host name."""
+    allowed = list(settings.allowed_hosts)
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed,
+        allowed_origins=[f"http://{host}" for host in allowed],
+    )
+
+
 def main() -> None:
     # Entry point of the `plumber-mcp` console script (the image's CMD). load_settings raises
-    # ConfigError, so the process exits, if the tenant or secret is missing or invalid.
+    # ConfigError, so the process exits, if the tenant is invalid or the secret is missing.
+    # An empty tenant is valid: the server starts unconfigured and never calls Cube.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = load_settings()
-    cube = CubeClient(
-        settings.cube_api_url,
-        settings.cube_api_secret,
-        settings.tenant,
-        token_ttl_seconds=settings.token_ttl_seconds,
-    )
-    catalogue = fetch_catalogue_at_startup(cube)
-    server = build_server(
-        settings, cube, describe_tool(catalogue), lifespan=close_cube_on_shutdown(cube)
-    )
-    metrics = ", ".join(catalogue.metrics) if catalogue else "unknown (catalogue unavailable)"
-    log.info("serving tenant %s on port %d; metrics: %s", settings.tenant, settings.port, metrics)
+    cube: CubeClient | None = None
+    lifespan = None
+    if settings.tenant is None:
+        description = describe_tool(None, configured=False)
+        log.warning("no tenant configured (MCP_TENANT is empty); get_metric returns no data")
+    else:
+        cube = CubeClient(
+            settings.cube_api_url,
+            settings.cube_api_secret,
+            settings.tenant,
+            token_ttl_seconds=settings.token_ttl_seconds,
+        )
+        catalogue = fetch_catalogue_at_startup(cube)
+        description = describe_tool(catalogue)
+        lifespan = close_cube_on_shutdown(cube)
+        if catalogue is None:
+            metrics = "unknown (catalogue unavailable)"
+        else:
+            metrics = ", ".join(catalogue.metrics) or "none defined yet"
+        log.info("serving tenant %s on port %d; metrics: %s", settings.tenant, settings.port, metrics)
+    server = build_server(settings, cube, description, lifespan=lifespan)
     # stateless_http: each HTTP request stands alone; no MCP session is kept on the server
     # (ADR 0010, "Transport").
-    # DNS-rebinding protection: requests whose Host header doesn't match MCP_ALLOWED_HOSTS, or
-    # whose Origin header (sent by browsers) isn't http://<an allowed host>, are refused. This
-    # stops a web page in the user's browser from reaching this local server under another
-    # host name.
-    allowed = list(settings.allowed_hosts)
     server.run(
         "streamable-http",
         host=settings.host,
         port=settings.port,
         stateless_http=True,
-        transport_security=TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=allowed,
-            allowed_origins=[f"http://{host}" for host in allowed],
-        ),
+        transport_security=transport_security(settings),
     )
 
 

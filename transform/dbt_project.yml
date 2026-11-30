@@ -1,27 +1,30 @@
 # What: The dbt project definition for Plumber: project name, folder layout, and per-layer
 #   defaults (schema, materialisation, grants) for every model under models/.
-# Why: Raw tables in <tenant>_raw mirror their sources; the semantic layer needs clean, tested,
-#   stable tables, and the same models must work for every tenant without copies. dbt-core on
-#   Postgres in three layers (staging -> intermediate -> marts) is the chosen tool
-#   (docs/adr/0007-modelling-dbt.md; tenancy in docs/adr/0005-multi-tenancy.md).
+# Why: Bronze tables in <tenant>_bronze hold source data as loaded by dlt; dbt builds the
+#   Silver (cleaned, conformed) and Gold (metric-ready) layers, with the same models for every
+#   tenant and no copies (docs/adr/0012-medallion-schemas.md, which supersedes the
+#   staging/intermediate/marts layers of docs/adr/0007-modelling-dbt.md; tenancy in
+#   docs/adr/0005-multi-tenancy.md).
+#   Phase 0 ships no models: Silver and Gold are built from Phase 2 and 3 on. A build with no
+#   models is a no-op (it still runs the on-run-end grant hook, which then grants nothing).
 # Component: dbt, inside the plumber-pipelines image, where this folder is copied to
 #   /opt/plumber/transform (pipelines/Dockerfile sets DBT_PROJECT_DIR and DBT_PROFILES_DIR there).
 #   - At image build: `dbt parse` with a placeholder tenant (manifest_build) writes
 #     target/manifest.json, which Dagster reads when it loads the code location.
-#   - In the dagster-code container: the dbt_models asset (pipelines/src/plumber/definitions.py)
-#     runs `dbt build --vars {"tenant": "<partition>"}` for each tenant partition, after the
-#     ingest_dummy asset has loaded <tenant>_raw (`just pipeline` or the daily schedule).
-#   - In the one-off `pipelines` container: `just dbt <tenant>` -> `plumber dbt <tenant>`
-#     (pipelines/src/plumber/cli.py, transform.py) runs the same command by hand.
+#   - In the dagster-code container: the dbt_models asset (pipelines/src/plumber/definitions.py,
+#     present only when the project has models) runs `dbt build --vars {"tenant": "<partition>"}`
+#     for each tenant partition, after the ingest assets have loaded <tenant>_bronze.
+#   - In the one-off `pipelines` container: `just dbt <tenant>` runs the same command by hand.
 #   Output lands in the Postgres `warehouse` database as the `plumber` role.
-# Used by: dbt itself (it looks for this file in the project dir); dagster_dbt.DbtProject in
-#   definitions.py; docs/architecture.html links here.
-# Uses: profile `plumber` (profiles.yml); macros grant_schema_usage (on-run-end hook) and,
+#   The smoke test image overlays synthetic fixture models from scripts/smoke/fixtures/transform/
+#   onto a copy of this project (never into this folder).
+# Used by: dbt itself; dagster_dbt.DbtProject in definitions.py; docs/architecture.html.
+# Uses: profile `plumber` (profiles.yml); macros grant_gold_usage (on-run-end hook) and,
 #   implicitly, generate_schema_name (overrides dbt's built-in, so every +schema below becomes
 #   <tenant>_<layer>); the dbt var `tenant`, supplied on every run, never stored here.
 #
 # Plumber dbt project. Runs once per tenant:
-#   dbt build --vars '{tenant: demo_alpha}'     (or: just dbt demo_alpha)
+#   dbt build --vars '{tenant: <id>}'     (or: just dbt <id>)
 # Schemas are <tenant>_<layer>; see macros/generate_schema_name.sql.
 name: plumber
 version: "0.0.0"
@@ -40,42 +43,40 @@ flags:
   send_anonymous_usage_stats: false
 
 # Defaults per folder. The folder a model sits in decides its layer: `+schema` is the layer
-# name, which generate_schema_name turns into <tenant>_<layer>, e.g. demo_alpha_staging.
-# A model outside these folders (and without its own +schema) fails to compile, on purpose.
-# dagster-dbt also uses the configured schema in the asset key (e.g. staging/stg_dummy__invoices,
-# checked in pipelines/tests/test_definitions.py), and PlumberDbtTranslator groups by folder.
+# name, which generate_schema_name turns into <tenant>_<layer>, e.g. <tenant>_gold.
+# models/bronze/ holds only source declarations of the tables dlt loads: dbt never writes
+#   Bronze, so a model placed there (no +schema) fails to compile, on purpose.
+# A model outside silver/ and gold/ fails the same way.
+# dagster-dbt uses the configured schema in the asset key (e.g. gold/<model>), and
+# PlumberDbtTranslator groups models by folder.
 models:
   plumber:
-    staging:
-      # Views: no copy of the data; they always show the latest raw load.
-      +schema: staging
-      +materialized: view
-    intermediate:
-      # Views too: joins and business logic, read only by the marts.
-      +schema: intermediate
-      +materialized: view
-    marts:
-      # Tables: what Cube queries (semantic/model/cubes/*.yml). Materialised once per run, so
-      # Cube's queries don't re-run the staging and intermediate logic.
-      +schema: marts
+    silver:
+      # Cleaned, conformed entities, read only by Gold models. Tables, so Gold builds and
+      # tests read stable data. Never readable by cube_reader (no grants).
+      +schema: silver
       +materialized: table
-      # The semantic layer reads marts only, as a read-only role.
-      # cube_reader is created in infra/postgres/init/01-init.sql with CONNECT on the warehouse
-      # and nothing else; this grants SELECT on each mart table every time dbt builds it.
-      # Staging and intermediate get no grants, so Cube can never read raw or half-built data.
+    gold:
+      # What Cube queries (semantic/model/). Tables, so Cube's queries don't re-run upstream
+      # logic.
+      +schema: gold
+      +materialized: table
+      # The semantic layer reads Gold only, as a read-only role. cube_reader is created in
+      # infra/postgres/init/01-init.sql with CONNECT on the warehouse and nothing else; this
+      # grants SELECT on each Gold table every time dbt builds it.
       +grants:
         select: ["cube_reader"]
 
-# Data tests (generic and singular) get layer schema `audit` -> <tenant>_audit. Tests are
-# queries that return failing rows; they write nothing unless store_failures is turned on,
-# which this project does not do.
+# Data tests (generic and singular) get layer schema `audit` -> <tenant>_audit, a technical
+# schema. Tests are queries that return failing rows; they write nothing unless store_failures
+# is turned on, which this project does not do.
 data_tests:
   plumber:
     +schema: audit
 
-# After every run, macros/grant_schema_usage.sql grants USAGE on each schema built in this run
-# whose name ends with `_marts` to cube_reader. Table SELECT (above) is useless without schema
-# USAGE, and the tenant's schemas are created by dbt, not by the Postgres bootstrap.
+# After every run, macros/grant_gold_usage.sql grants USAGE on this tenant's <tenant>_gold
+# schema to cube_reader, if this run built into it. Table SELECT (above) is useless without
+# schema USAGE, and the tenant's schemas are created by dbt, not by the Postgres bootstrap.
 # `schemas` is dbt's on-run-end context variable: the schemas this run built into.
 on-run-end:
-  - "{{ grant_schema_usage(schemas, '_marts', 'cube_reader') }}"
+  - "{{ grant_gold_usage(schemas, 'cube_reader') }}"

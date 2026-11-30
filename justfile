@@ -11,8 +11,9 @@
 # Used by: you, from the repo root; README.md, AGENTS.md and docs/architecture.md document
 #   the recipes.
 # Uses: compose.yaml (every service named below), .env and .env.example (the `env` recipe),
-#   and through compose the images built from pipelines/, semantic/, serving/ and
-#   scripts/smoke/.
+#   and through compose the images built from pipelines/, semantic/ and serving/. The smoke
+#   recipes add scripts/smoke/compose.smoke.yaml and scripts/smoke/smoke.env, as a separate
+#   Compose project (plumber-smoke) that never touches the main stack or reads .env.
 #
 # How to read it: a `#` line directly above a recipe (or above its [attribute] lines) is
 # that recipe's description in `just --list`. `name arg="default":` declares arguments,
@@ -23,13 +24,18 @@
 #   - `docker compose exec <service> ...` runs inside an already running service; those
 #     recipes need `just up` first.
 #   - `docker compose run --rm --build <service> ...` starts a fresh one-off container from a
-#     profile service (pipelines, pipelines-test, mcp-test, smoke, uv-lock) and removes it
+#     profile service (pipelines, pipelines-test, mcp-test, uv-lock) and removes it
 #     afterwards. With --build it builds the image first (cached layers make that quick
 #     when nothing changed), so code edits are picked up.
 
 # On Windows, run recipe lines with Windows PowerShell (no profile, no logo). Other systems
 # use just's default shell, sh.
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# The isolated smoke project: compose.yaml plus the smoke overlay, under its own project name
+# and with its own env file instead of .env (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+smoke_project := "plumber-smoke"
+smoke_compose := "docker compose -p " + smoke_project + " -f compose.yaml -f scripts/smoke/compose.smoke.yaml --env-file scripts/smoke/smoke.env"
 
 # Default recipe, run by a bare `just`: prints this menu in file order.
 
@@ -53,7 +59,8 @@ down:
 
 # -v also deletes the named volumes (pgdata: all tenant data and Dagster history;
 # dagster_storage: run logs). The next `just up` starts from an empty database and re-runs
-# the init SQL. The [confirm] attribute makes just ask before running it.
+# the init SQL. The [confirm] attribute makes just ask before running it. Never needed for
+# testing: `just smoke` uses its own project and volumes.
 
 # Stop the stack and DELETE all data volumes
 [confirm("This deletes the Postgres volume and all Plumber data. Continue? [y/N]")]
@@ -87,11 +94,11 @@ pipeline tenant="all":
     docker compose exec dagster-code plumber pipeline {{ tenant }}
 
 # semantic/tools/query.js runs inside the cube container: it signs a token for the tenant
-# and queries the finance view through the REST API.
+# and reads the catalogue (no measure given) or queries one measure through the REST API.
 
-# Show a tenant's invoiced revenue by period (month, quarter...) through Cube's REST API
-metric tenant granularity="month":
-    docker compose exec cube node tools/query.js {{ tenant }} {{ granularity }}
+# List a tenant's metrics, or show one (view.measure) by period (month, quarter...) via Cube
+metric tenant measure="" granularity="month":
+    docker compose exec cube node tools/query.js {{ tenant }} {{ if measure == "" { "" } else { measure + " " + granularity } }}
 
 # semantic/tools/token.js signs a token with CUBE_API_SECRET inside the cube container.
 # Use it as the Authorization header for http://localhost:4000/cubejs-api/v1.
@@ -101,35 +108,93 @@ cube-token tenant:
     docker compose exec cube node tools/token.js {{ tenant }}
 
 # plumber-mcp-check is a console script of the serving/ package; it runs inside the mcp container
-# and talks to the server over MCP, as an AI client would.
+# and talks to the server over MCP, as an AI client would. With no tenant or no metrics it
+# checks that the server says so, and passes.
 
-# Ask the MCP server for the metric with a real MCP client, end to end
+# Ask the MCP server for its first metric with a real MCP client, end to end
 mcp-check granularity="quarter":
     docker compose exec mcp plumber-mcp-check --granularity {{ granularity }}
 
 # The one-off `pipelines` service (profile jobs) has the same image and warehouse
 # settings as dagster-code, so these recipes run the same code outside Dagster.
 
-# Validate and list tenant configs
+# Validate and list tenant configs (TENANTS_DIR, merged over config/defaults.yaml)
 tenants: env
     docker compose run --rm --build pipelines plumber tenants
 
-# Load a tenant's sources into <tenant>_raw (or: just ingest all)
+# Dagster reads the tenant files (partitions, schedules) when its code location loads, and
+# `just up` doesn't recreate containers just because files in the bound folder changed. This
+# recreates only the three Dagster services from their existing images (no rebuild, no other
+# service, volumes kept) and waits until they are healthy. Use it after adding or removing a
+# tenant file or changing its `timezone` (the schedule's time zone), between runs: a run in progress is cut
+# off. Changing TENANTS_DIR itself changes the mounts and needs `just up`.
+
+# Make Dagster re-read the tenant files (recreates the Dagster services only)
+reload-tenants: env
+    docker compose up -d --no-deps --no-build --force-recreate --wait dagster-code dagster-webserver dagster-daemon
+
+# Load a tenant's enabled sources into <tenant>_bronze (or: just ingest all)
 ingest tenant: env
     docker compose run --rm --build pipelines plumber ingest {{ tenant }}
 
-# Run dbt for a tenant, default `build` (e.g. just dbt demo_alpha test --select marts)
+# Run dbt for a tenant, default `build` (e.g. just dbt <tenant> test --select gold)
 dbt tenant *args: env
     docker compose run --rm --build pipelines plumber dbt {{ tenant }} {{ args }}
 
-# Runs scripts/smoke/smoke_test.py in the smoke service (profile test). Compose waits for
-# dagster-webserver, dagster-daemon and mcp to be healthy before it starts.
+# Runs in its own Compose project (plumber-smoke): no host ports, its own volumes, the
+# throwaway settings in scripts/smoke/smoke.env and the synthetic fixtures in
+# scripts/smoke/fixtures/. Steps: remove any earlier smoke project (after the ownership
+# check), start it fresh and wait until healthy, run scripts/smoke/smoke_test.py, then remove
+# it again. `run --no-deps` builds only the runner and leaves the services `up --wait` just
+# verified untouched. If a step fails, the smoke stack is left running for inspection
+# (`just smoke-logs`); `just smoke-down` removes it. Your main stack is never touched.
 
-# Whole-stack smoke test: pipeline twice, then every layer up to the MCP answer. Needs `just up`.
-smoke: env
-    docker compose run --rm --build smoke
+# Whole-stack smoke test on a fresh, isolated stack with synthetic data (no `just up` needed)
+smoke: _smoke-owned
+    {{ smoke_compose }} down -v --remove-orphans
+    {{ smoke_compose }} up -d --build --wait
+    {{ smoke_compose }} run --rm --build --no-deps smoke
+    {{ smoke_compose }} down -v --remove-orphans
 
-# pipelines-test: pytest in the test stage of pipelines/Dockerfile (dlt loads go to DuckDB).
+# Remove the isolated smoke stack and its volumes (never the main stack)
+smoke-down: _smoke-owned
+    {{ smoke_compose }} down -v --remove-orphans
+
+# Follow the isolated smoke stack's logs (all services, or one)
+smoke-logs service="":
+    {{ smoke_compose }} logs -f --tail 100 {{ service }}
+
+# Ownership check before any smoke cleanup. Targets: every existing volume labelled with the
+# plumber-smoke project, plus the volume names `down -v` resolves from compose.smoke.yaml
+# (smoke_volumes; Compose would remove a same-named volume even without our labels). Each
+# existing target must carry both com.docker.compose.project=plumber-smoke and
+# org.plumber.smoke=true, or the recipe stops instead of deleting it. A failing docker
+# command also stops it. Names are matched exactly against `docker volume ls` (no name
+# filter, which would match substrings).
+smoke_volumes := smoke_project + "_pgdata " + smoke_project + "_dagster_storage"
+smoke_refusal := "Refusing to clean up: these volumes lack the labels com.docker.compose.project=" + smoke_project + " and org.plumber.smoke=true; inspect them with docker volume inspect:"
+
+[windows]
+_smoke-owned:
+    @$all = @(docker volume ls -q); if ($LASTEXITCODE) { exit 1 }; \
+    $proj = @(docker volume ls -q --filter label=com.docker.compose.project={{ smoke_project }}); if ($LASTEXITCODE) { exit 1 }; \
+    $ours = @(docker volume ls -q --filter label=com.docker.compose.project={{ smoke_project }} --filter label=org.plumber.smoke=true); if ($LASTEXITCODE) { exit 1 }; \
+    $bad = @(($proj + '{{ smoke_volumes }}'.Split(' ')) | Where-Object { $all -ccontains $_ -and $ours -cnotcontains $_ } | Sort-Object -Unique); \
+    if ($bad.Count -gt 0) { Write-Host "{{ smoke_refusal }} $($bad -join ', ')"; exit 1 }
+
+[unix]
+_smoke-owned:
+    @all="$(docker volume ls -q)" || exit 1; \
+    proj="$(docker volume ls -q --filter label=com.docker.compose.project={{ smoke_project }})" || exit 1; \
+    ours="$(docker volume ls -q --filter label=com.docker.compose.project={{ smoke_project }} --filter label=org.plumber.smoke=true)" || exit 1; \
+    bad=""; for v in $proj {{ smoke_volumes }}; do \
+    case " $bad " in *" $v "*) continue ;; esac; \
+    if printf '%s\n' "$all" | grep -qxF -- "$v" && ! printf '%s\n' "$ours" | grep -qxF -- "$v"; then bad="$bad $v"; fi; \
+    done; \
+    if [ -n "$bad" ]; then echo "{{ smoke_refusal }}$bad"; exit 1; fi
+
+# pipelines-test: pytest in the test stage of pipelines/Dockerfile (dlt loads go to DuckDB;
+#   synthetic fixtures only, no tenants folder mounted).
 # mcp-test: pytest in the test stage of serving/Dockerfile (Cube is faked).
 
 # Run unit tests: pipelines and MCP server (no database or network needed)

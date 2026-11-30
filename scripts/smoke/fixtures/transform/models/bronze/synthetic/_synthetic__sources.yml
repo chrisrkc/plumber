@@ -1,0 +1,28 @@
+# Fixture only. Declares the synthetic Bronze tables as dbt source `synthetic`.
+#
+# What: the two tables the synthetic fixture source loads into <tenant>_bronze, with key tests.
+# Why: exercises the production dbt project's Bronze -> Silver -> Gold wiring with synthetic
+#   data, from an isolated fixture folder (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+#   Source declarations live under models/bronze/<source>/ (docs/adr/0012-medallion-schemas.md).
+# Component: copied over a copy of transform/ in the `test` and `smoke` stages of
+#   pipelines/Dockerfile only; never part of the production project.
+# Used by: the fixture Silver models (models/silver/synthetic/).
+# Uses: var('tenant'); table names from
+#   scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py.
+sources:
+  - name: synthetic
+    description: Synthetic fixture data loaded by dlt.
+    # Property files can't call project macros; the tenant is validated by
+    # generate_schema_name, which runs for every model at parse time.
+    schema: "{{ var('tenant') }}_bronze"
+    tables:
+      - name: items
+        identifier: synthetic_items
+        columns:
+          - name: item_id
+            data_tests: [unique, not_null]
+      - name: observations
+        identifier: synthetic_observations
+        columns:
+          - name: observation_id
+            data_tests: [unique, not_null]

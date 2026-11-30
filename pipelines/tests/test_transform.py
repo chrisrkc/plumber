@@ -27,7 +27,7 @@ def test_defaults_to_build_with_tenant_var():
 
 
 def test_passes_dbt_args_through():
-    # As in `just dbt acme_test test --select marts`.
-    cmd = dbt_command(TENANT, ["test", "--select", "marts"])
-    assert cmd[:4] == ["dbt", "test", "--select", "marts"]
+    # As in `just dbt acme_test test --select gold`.
+    cmd = dbt_command(TENANT, ["test", "--select", "gold"])
+    assert cmd[:4] == ["dbt", "test", "--select", "gold"]
     assert json.loads(cmd[-1]) == {"tenant": "acme_test"}

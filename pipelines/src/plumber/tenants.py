@@ -1,141 +1,218 @@
-"""Tenant configuration: one YAML file per tenant in the tenants folder.
+"""Tenant configuration: committed platform defaults plus one private YAML file per tenant.
 
-The tenant id ends up in Postgres schema names, so it is validated strictly here,
-before anything else sees it.
+The tenant id ends up in Postgres schema names, so it is validated strictly here, before
+anything else sees it.
 
-What: pydantic models for a tenant file (Tenant, SourcesConfig, DummySourceConfig) and the
-    loaders load_tenant_file / load_tenants / load_tenant, which read `<id>.yaml` files from
-    the tenants folder and fail with TenantConfigError on anything invalid.
-Why: a tenant is added by configuration alone: one YAML file plus its own schemas
-    `<id>_raw`, `<id>_staging`, `<id>_intermediate`, `<id>_marts`
-    (docs/adr/0005-multi-tenancy.md). Strict validation (unknown keys rejected, id pattern,
-    no `pg_` prefix) keeps bad ids out of SQL identifiers and secrets out of tenant files.
+What: pydantic models for the platform defaults (PlatformDefaults) and a tenant (Tenant), the
+    merge of the two, and the loaders load_defaults / load_tenant_file / load_tenants /
+    load_tenant. Every failure is a TenantConfigError that names the file and the setting but
+    never echoes a value, so a secret pasted into a tenant file can't leak into logs.
+Why: a tenant is added by configuration alone: one YAML file in a private folder (TENANTS_DIR,
+    outside this public repo) that holds only what differs from the committed defaults
+    (config/defaults.yaml), plus its own schemas `<id>_bronze`, `<id>_silver`, `<id>_gold`
+    (docs/adr/0012-medallion-schemas.md, docs/adr/0013-tenant-defaults-and-onboarding.md).
+    Precedence: built-in field defaults < config/defaults.yaml < the tenant file. Mappings
+    merge key by key; lists and scalars from the tenant file replace the default.
+    Source settings are typed by each source module (plumber.sources), so an unknown source
+    or setting is refused, and secrets can only be named (an env var name), never stored.
+    An empty tenants folder is valid: the platform then runs with no tenants.
 Component: tenant config for dlt ingestion, dbt runs and Dagster partitions. Runs inside the
     plumber-pipelines image (dagster-code, pipelines, pipelines-test containers), reading the
-    folder compose.yaml mounts read-only at /opt/plumber/tenants.
-Used by: plumber/cli.py (`just tenants`, and tenant selection for ingest/dbt/pipeline);
+    folder compose.yaml mounts read-only at /opt/plumber/tenants and the defaults file baked
+    into the image at /opt/plumber/config/defaults.yaml.
+Used by: plumber/cli.py (`just tenants`, tenant selection for ingest/dbt/pipeline);
     plumber/definitions.py (one partition per tenant at import time; load_tenant per run);
-    plumber/ingest.py (Tenant, Tenant.schema("raw")); plumber/transform.py (Tenant);
-    plumber/sources/dummy.py (DummySourceConfig); pipelines/tests/ (all four test modules).
-Uses: tenants/*.yaml (e.g. tenants/demo_alpha.yaml; field reference in tenants/README.md);
-    env var PLUMBER_TENANTS_DIR (set in compose.yaml; default /opt/plumber/tenants).
-    The same id rule is repeated, independently, in transform/macros/generate_schema_name.sql,
-    semantic/cube.js and scripts/smoke/smoke_test.py; keep them in step.
+    plumber/ingest.py (Tenant.schema("bronze"), Tenant.enabled_sources);
+    plumber/transform.py (Tenant); pipelines/tests/.
+Uses: env vars PLUMBER_TENANTS_DIR (default /opt/plumber/tenants) and PLUMBER_DEFAULTS_FILE
+    (default /opt/plumber/config/defaults.yaml); plumber.sources (registry and contract).
+    The id rule is repeated, independently, in transform/macros/generate_schema_name.sql,
+    semantic/cube.js, serving/src/plumber_mcp/config.py and scripts/smoke/smoke_test.py;
+    pipelines/tests/test_tenant_id_rule.py keeps them in step.
 """
 
 from __future__ import annotations
 
 import os
-from datetime import date
+import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from plumber.sources import SourceConfig, SourceRegistry, default_registry
+from plumber.sources.contract import SOURCE_NAME_PATTERN
 
 # Lowercase letter, then 1-30 of [a-z0-9_]: 2 to 31 characters, safe as part of an unquoted
-# Postgres identifier such as <id>_intermediate.
+# Postgres identifier such as <id>_bronze_staging (dlt's scratch schema).
 # The source of truth. Copies live in transform/macros/generate_schema_name.sql,
 # semantic/cube.js, serving/src/plumber_mcp/config.py and scripts/smoke/smoke_test.py (other
 # languages and processes); tests/test_tenant_id_rule.py fails if any of them differs.
 TENANT_ID_PATTERN = r"^[a-z][a-z0-9_]{1,30}$"
 # Where compose.yaml mounts the tenants folder in the plumber-pipelines containers.
 DEFAULT_TENANTS_DIR = "/opt/plumber/tenants"
+# Where pipelines/Dockerfile copies config/defaults.yaml.
+DEFAULT_DEFAULTS_FILE = "/opt/plumber/config/defaults.yaml"
 
-# The schema layers of one tenant (see Tenant.schema).
-Layer = Literal["raw", "staging", "intermediate", "marts"]
+# The medallion layers of one tenant (docs/adr/0012-medallion-schemas.md): dlt writes Bronze,
+# dbt builds Silver and Gold, Cube reads Gold only. The dbt macro allows the same dbt-built
+# layers (silver, gold); tests/test_tenant_id_rule.py checks they agree.
+Layer = Literal["bronze", "silver", "gold"]
+LAYERS: tuple[str, ...] = get_args(Layer)
 
 
 class TenantConfigError(ValueError):
-    """A tenant file is missing, unreadable or invalid."""
+    """A tenant or defaults file is missing, unreadable or invalid."""
 
 
 class _Strict(BaseModel):
-    """Base for all config models: unknown keys are errors (catches typos and stops secrets
-    being added to tenant files), and instances are immutable."""
+    """Base for config models: unknown keys are errors (catches typos and stops secrets being
+    added under new keys), and instances are immutable."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class DummySourceConfig(_Strict):
-    """Settings for the dummy source (fake data, see plumber.sources.dummy)."""
-
-    seed: int
-    customers: int = Field(ge=1, le=10_000)
-    start_date: date
-    end_date: date
-
-    # Despite its name, this checks more than order: the range must be at least 60 days,
-    # leaving room for the generator (e.g. customers are created up to 30 days before
-    # end_date).
-    @model_validator(mode="after")
-    def _dates_in_order(self) -> DummySourceConfig:
-        if (self.end_date - self.start_date).days < 60:
-            raise ValueError("end_date must be at least 60 days after start_date")
-        return self
+def _check_timezone(value: str) -> str:
+    # Must be an IANA name known to zoneinfo, e.g. Europe/Dublin. The value is not echoed.
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError("not a known IANA timezone name (e.g. Europe/Dublin)") from exc
+    return value
 
 
-class SourcesConfig(_Strict):
-    """Which sources a tenant loads. One optional field per source module in
-    plumber/sources/; None (absent) means the source is not loaded for that tenant."""
+# Currencies the platform can report. Widen only when amounts carry their currency end to
+# end (Gold models, the Cube measure's unit, the MCP result); ADR 0011.
+SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"EUR"})
 
-    dummy: DummySourceConfig | None = None
+
+def _check_currency(value: str) -> str:
+    # Runs after the ISO 4217 shape check (three capitals).
+    if value not in SUPPORTED_CURRENCIES:
+        supported = ", ".join(sorted(SUPPORTED_CURRENCIES))
+        raise ValueError(f"not supported yet (supported: {supported})")
+    return value
+
+
+class PlatformDefaults(_Strict):
+    """config/defaults.yaml: what every tenant gets unless its own file says otherwise.
+
+    `source_defaults.<source>` is merged under a tenant's `sources.<source>` block, only for
+    sources the tenant lists; it never enables a source by itself.
+    """
+
+    timezone: str = "UTC"
+    currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+    source_defaults: dict[str, dict[str, Any]] = {}
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        return _check_timezone(value)
+
+    @field_validator("currency")
+    @classmethod
+    def _supported_currency(cls, value: str) -> str:
+        return _check_currency(value)
 
 
 class Tenant(_Strict):
-    """One tenant file.
+    """One tenant, after merging its file over the platform defaults.
 
     `timezone` sets when the tenant's daily schedule runs (06:00 local time; definitions.py).
-    `currency` must be EUR for now: the marts, the Cube metric (unit EUR) and the MCP answers
-    all assume it, so another currency would be mislabelled rather than converted
-    (docs/adr/0011-tenant-timezone-and-currency.md).
+    `currency` must be EUR for now (docs/adr/0011-tenant-timezone-and-currency.md).
+    `sources` maps a registered source name to its validated settings (a SourceConfig
+    subclass from that source's module).
     """
 
     id: str = Field(pattern=TENANT_ID_PATTERN)
     name: str = Field(min_length=1)
     timezone: str
     currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
-    sources: SourcesConfig = SourcesConfig()
+    sources: dict[str, SourceConfig] = {}
 
-    # Currencies the platform can report. Widen this only when amounts carry their currency
-    # end to end (marts, the Cube measure's unit, the MCP result).
-    SUPPORTED_CURRENCIES: ClassVar[frozenset[str]] = frozenset({"EUR"})
+    SUPPORTED_CURRENCIES: ClassVar[frozenset[str]] = SUPPORTED_CURRENCIES
 
     @field_validator("id")
     @classmethod
     def _not_reserved(cls, value: str) -> str:
         if value.startswith("pg_"):
-            raise ValueError("tenant id must not start with 'pg_' (reserved by Postgres)")
+            raise ValueError("must not start with 'pg_' (reserved by Postgres)")
         return value
 
     @field_validator("timezone")
     @classmethod
     def _known_timezone(cls, value: str) -> str:
-        # Must be an IANA name known to zoneinfo, e.g. Europe/Dublin.
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"unknown timezone {value!r}") from exc
-        return value
+        return _check_timezone(value)
 
     @field_validator("currency")
     @classmethod
     def _supported_currency(cls, value: str) -> str:
-        # Runs after the ISO 4217 shape check (three capitals) above.
-        if value not in cls.SUPPORTED_CURRENCIES:
-            supported = ", ".join(sorted(cls.SUPPORTED_CURRENCIES))
-            raise ValueError(
-                f"currency {value!r} is not supported yet (supported: {supported}); "
-                "amounts are reported as EUR everywhere"
-            )
-        return value
+        return _check_currency(value)
+
+    @property
+    def enabled_sources(self) -> dict[str, SourceConfig]:
+        """Sources to load, in name order: listed in the file and not `enabled: false`."""
+        return {n: c for n, c in sorted(self.sources.items()) if c.enabled}
 
     def schema(self, layer: Layer) -> str:
-        """Postgres schema for one layer of this tenant, e.g. demo_alpha_raw."""
-        # dlt uses the "raw" schema (ingest.py). dbt builds the other layers itself with the
-        # same naming rule (transform/macros/generate_schema_name.sql).
+        """Postgres schema for one layer of this tenant, e.g. football_research_bronze."""
+        # dlt writes "bronze" (ingest.py). dbt builds silver and gold itself with the same
+        # rule (transform/macros/generate_schema_name.sql).
+        if layer not in LAYERS:
+            raise ValueError(f"unknown layer {layer!r} (layers: {', '.join(LAYERS)})")
         return f"{self.id}_{layer}"
+
+
+# --- merging and error reporting -----------------------------------------------------------
+
+
+def deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    """`override` on top of `base`. Mappings merge key by key; anything else (lists, scalars,
+    null) in `override` replaces the base value."""
+    merged: dict[str, Any] = dict(base)
+    for key, value in override.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def describe_errors(exc: ValidationError, prefix: tuple[str | int, ...] = ()) -> str:
+    """One line per pydantic error: `location: message`, without the offending value.
+
+    pydantic's own str(exc) includes `input_value=...`, which would print a pasted secret.
+    """
+    parts = []
+    for err in exc.errors(include_url=False, include_input=False, include_context=False):
+        loc = ".".join(str(p) for p in (*prefix, *err["loc"])) or "(top level)"
+        parts.append(f"{loc}: {err['msg']}")
+    return "; ".join(parts)
+
+
+def _read_yaml(path: Path) -> Any:
+    """Parse a YAML file without echoing its contents in errors (PyYAML's messages quote
+    the offending line, which could hold a secret)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TenantConfigError(f"{path.name}: cannot read ({exc.__class__.__name__})") from None
+    try:
+        # safe_load: plain data only, no arbitrary Python objects from YAML tags.
+        return yaml.safe_load(text)
+    except yaml.MarkedYAMLError as exc:
+        mark = exc.problem_mark
+        where = f"line {mark.line + 1}, column {mark.column + 1}" if mark else "unknown position"
+        raise TenantConfigError(f"{path.name}: invalid YAML at {where}") from None
+    except yaml.YAMLError:
+        raise TenantConfigError(f"{path.name}: invalid YAML") from None
+
+
+# --- loaders ---------------------------------------------------------------------------------
 
 
 def tenants_dir() -> Path:
@@ -143,47 +220,126 @@ def tenants_dir() -> Path:
     return Path(os.environ.get("PLUMBER_TENANTS_DIR", DEFAULT_TENANTS_DIR))
 
 
-def load_tenant_file(path: Path) -> Tenant:
-    """Parse and validate one `<id>.yaml`. Every failure becomes a TenantConfigError that
-    names the file."""
-    try:
-        # safe_load: plain data only, no arbitrary Python objects from YAML tags.
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise TenantConfigError(f"{path.name}: cannot read: {exc}") from exc
+def defaults_file() -> Path:
+    """The platform defaults file: PLUMBER_DEFAULTS_FILE, or the copy baked into the image."""
+    return Path(os.environ.get("PLUMBER_DEFAULTS_FILE", DEFAULT_DEFAULTS_FILE))
+
+
+def load_defaults(
+    path: Path | None = None, registry: SourceRegistry | None = None
+) -> PlatformDefaults:
+    """Parse and validate the platform defaults file."""
+    path = path or defaults_file()
+    registry = registry if registry is not None else default_registry()
+    if not path.is_file():
+        raise TenantConfigError(f"platform defaults file not found: {path}")
+    data = _read_yaml(path)
+    if data is None:
+        data = {}
     if not isinstance(data, dict):
         raise TenantConfigError(f"{path.name}: expected a mapping at the top level")
     try:
-        tenant = Tenant.model_validate(data)
-    except ValueError as exc:
-        # pydantic's ValidationError is a ValueError; its message names the bad field.
-        raise TenantConfigError(f"{path.name}: {exc}") from exc
+        defaults = PlatformDefaults.model_validate(data)
+    except ValidationError as exc:
+        raise TenantConfigError(f"{path.name}: {describe_errors(exc)}") from None
+    unknown = [n for n in defaults.source_defaults if registry.get(n) is None]
+    if unknown:
+        raise TenantConfigError(
+            f"{path.name}: source_defaults for unregistered source(s) {sorted(unknown)} "
+            f"(registered: {', '.join(registry.names()) or 'none'})"
+        )
+    return defaults
+
+
+def build_tenant(
+    data: Mapping[str, Any],
+    defaults: PlatformDefaults,
+    registry: SourceRegistry,
+    origin: str = "tenant",
+) -> Tenant:
+    """Merge one tenant's settings over the defaults and validate them. `origin` names the
+    file in error messages."""
+    merged = deep_merge({"timezone": defaults.timezone, "currency": defaults.currency}, data)
+
+    raw_sources = merged.get("sources")
+    if raw_sources is None:
+        raw_sources = {}
+    if not isinstance(raw_sources, Mapping):
+        raise TenantConfigError(f"{origin}: sources: expected a mapping of source name to settings")
+    sources: dict[str, SourceConfig] = {}
+    for name, settings in raw_sources.items():
+        if not isinstance(name, str) or not re.match(SOURCE_NAME_PATTERN, name):
+            raise TenantConfigError(f"{origin}: sources: invalid source name")
+        spec = registry.get(name)
+        if spec is None:
+            raise TenantConfigError(
+                f"{origin}: sources.{name}: no source module is registered with this name "
+                f"(registered: {', '.join(registry.names()) or 'none'})"
+            )
+        if settings is None:
+            settings = {}
+        if not isinstance(settings, Mapping):
+            raise TenantConfigError(f"{origin}: sources.{name}: expected a mapping of settings")
+        combined = deep_merge(defaults.source_defaults.get(name, {}), settings)
+        try:
+            sources[name] = spec.config_model.model_validate(combined)
+        except ValidationError as exc:
+            raise TenantConfigError(
+                f"{origin}: {describe_errors(exc, ('sources', name))}"
+            ) from None
+
+    try:
+        return Tenant.model_validate({**merged, "sources": sources})
+    except ValidationError as exc:
+        raise TenantConfigError(f"{origin}: {describe_errors(exc)}") from None
+
+
+def load_tenant_file(
+    path: Path,
+    defaults: PlatformDefaults | None = None,
+    registry: SourceRegistry | None = None,
+) -> Tenant:
+    """Parse and validate one `<id>.yaml`."""
+    registry = registry if registry is not None else default_registry()
+    defaults = defaults if defaults is not None else load_defaults(registry=registry)
+    data = _read_yaml(path)
+    if not isinstance(data, dict):
+        raise TenantConfigError(f"{path.name}: expected a mapping at the top level")
+    tenant = build_tenant(data, defaults, registry, origin=path.name)
     # File name and id must agree: Cube and the smoke test identify tenants by file name
     # alone, without parsing the YAML.
     if path.stem != tenant.id:
-        raise TenantConfigError(
-            f"{path.name}: file name must match the tenant id ({tenant.id}.yaml)"
-        )
+        raise TenantConfigError(f"{path.name}: file name must match the tenant id ({tenant.id}.yaml)")
     return tenant
 
 
-def load_tenants(directory: Path | None = None) -> dict[str, Tenant]:
-    """All tenants in the folder, keyed by id, sorted. Fails on the first invalid file."""
+def load_tenants(
+    directory: Path | None = None,
+    defaults: PlatformDefaults | None = None,
+    registry: SourceRegistry | None = None,
+) -> dict[str, Tenant]:
+    """All tenants in the folder, keyed by id, sorted. An empty folder gives {}; the first
+    invalid file fails the whole call."""
     directory = directory or tenants_dir()
+    registry = registry if registry is not None else default_registry()
     if not directory.is_dir():
         raise TenantConfigError(f"tenants folder not found: {directory}")
+    defaults = defaults if defaults is not None else load_defaults(registry=registry)
     # Only *.yaml (not *.yml); README.md and other files in the folder are ignored.
     paths = sorted(directory.glob("*.yaml"))
-    if not paths:
-        raise TenantConfigError(f"no tenant files (*.yaml) in {directory}")
-    tenants = [load_tenant_file(p) for p in paths]
+    tenants = [load_tenant_file(p, defaults, registry) for p in paths]
     return {t.id: t for t in tenants}
 
 
-def load_tenant(tenant_id: str, directory: Path | None = None) -> Tenant:
+def load_tenant(
+    tenant_id: str,
+    directory: Path | None = None,
+    defaults: PlatformDefaults | None = None,
+    registry: SourceRegistry | None = None,
+) -> Tenant:
     """One tenant by id. Loads (and validates) the whole folder, so an invalid file
     elsewhere also fails this call."""
-    tenants = load_tenants(directory)
+    tenants = load_tenants(directory, defaults, registry)
     if tenant_id not in tenants:
         known = ", ".join(tenants) or "none"
         raise TenantConfigError(f"unknown tenant {tenant_id!r} (known: {known})")

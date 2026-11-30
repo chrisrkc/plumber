@@ -1,0 +1,16 @@
+# Fixture only: tests on the synthetic Gold model.
+# Copied into test images by pipelines/Dockerfile (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+models:
+  - name: fct_synthetic_observations
+    columns:
+      - name: observation_id
+        data_tests: [unique, not_null]
+      - name: observed_on
+        data_tests: [not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: category
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [red, green, blue]

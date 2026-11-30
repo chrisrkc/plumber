@@ -2,9 +2,9 @@
 
 What: package marker for `plumber`, the Python package of the pipelines project. It has no code
     of its own; the modules are:
-      tenants.py      load and validate tenants/<id>.yaml
-      sources/        dlt sources (one module per source; v0 has sources/dummy.py)
-      ingest.py       run a tenant's sources into <tenant>_raw with dlt
+      tenants.py      load and validate <TENANTS_DIR>/<id>.yaml over config/defaults.yaml
+      sources/        the source contract and registry (no source module ships in Phase 0)
+      ingest.py       run a tenant's enabled sources into <tenant>_bronze with dlt
       transform.py    run dbt (transform/) for a tenant
       definitions.py  the Dagster code location (assets, job, schedule)
       orchestrate.py  submit Dagster `pipeline` runs over GraphQL and wait

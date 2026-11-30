@@ -1,6 +1,6 @@
 # 0010. Serving: a Python MCP server over the semantic layer, one tenant per server
 
-- Status: accepted
+- Status: accepted; default tenant and empty-catalogue behaviour superseded by [0015](0015-test-isolation-and-empty-catalogue.md)
 - Date: 2026-11-26
 
 AI clients reach Plumber through an MCP server with one tool, `get_metric`, that asks Cube

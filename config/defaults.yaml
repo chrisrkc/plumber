@@ -1,0 +1,23 @@
+# Platform defaults: what every tenant gets unless its own file says otherwise.
+#
+# What: the committed, shared defaults that each private tenant file (<TENANTS_DIR>/<id>.yaml)
+#   is merged over. Holds no tenant, client or personal data and no secrets.
+# Why: tenants are configured by their differences only, so platform-wide settings live in one
+#   reviewed place (docs/adr/0013-tenant-defaults-and-onboarding.md).
+#   Precedence: built-in field defaults < this file < the tenant file. Mappings merge key by
+#   key; a list or scalar in the tenant file replaces the default entirely.
+# Component: tenant config. Baked into the plumber-pipelines image at
+#   /opt/plumber/config/defaults.yaml (pipelines/Dockerfile; env var PLUMBER_DEFAULTS_FILE),
+#   so a change here needs an image rebuild (`just up`).
+# Used by: pipelines/src/plumber/tenants.py (load_defaults, build_tenant): `just tenants`,
+#   `just ingest`, `just dbt`, `just pipeline` and the Dagster code location.
+# Uses: nothing. Unknown keys are rejected.
+
+# IANA timezone for a tenant's daily 06:00 schedule (ADR 0011).
+timezone: UTC
+# Only EUR is supported until amounts carry their currency end to end (ADR 0011).
+currency: EUR
+# Per-source defaults, keyed by registered source name. Merged under a tenant's
+# `sources.<name>` block only when the tenant lists that source; never enables a source on its
+# own. Each block is validated by the source module's typed config. No sources ship yet.
+source_defaults: {}

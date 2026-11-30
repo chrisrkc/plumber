@@ -1,0 +1,36 @@
+# Blank tenant template. Copy it into your private tenants folder and edit:
+#
+#   <TENANTS_DIR>/<tenant id>.yaml        (TENANTS_DIR is set in .env)
+#
+# What: the starting point for a new tenant's configuration: only the settings that differ
+#   from the platform defaults in config/defaults.yaml.
+# Why: tenant files are private (they name clients and their settings) and live outside this
+#   public repo; the repo ships only this template and the shared defaults
+#   (docs/adr/0013-tenant-defaults-and-onboarding.md). It lives in config/, not in a tenants
+#   folder, so the loader never treats it as a tenant.
+# Component: tenant config. Not read by any service; the copy in TENANTS_DIR is.
+# Used by: you, when onboarding a tenant (README.md, tenants/README.md);
+#   pipelines/tests/test_tenants.py checks a copy of it validates.
+# Uses: nothing.
+#
+# Rules:
+#   - The file name must be <id>.yaml, and id must match ^[a-z][a-z0-9_]{1,30}$ and not start
+#     with pg_. It becomes part of every schema name: <id>_bronze, <id>_silver, <id>_gold.
+#   - Unknown keys are rejected, here and inside each source block.
+#   - Never put a secret in a tenant file. A source setting that needs one takes the *name*
+#     of an environment variable (e.g. `api_key_env: PROVIDER_API_KEY`), set in .env.
+#   - Validate with `just tenants`. After adding or removing a file, or changing `timezone`,
+#     run `just reload-tenants` between runs so Dagster re-reads the folder (`just up` doesn't
+#     notice changed files). Changing TENANTS_DIR itself needs `just up`.
+
+id: your_tenant_id
+name: Your tenant name
+# Optional: overrides `timezone` in config/defaults.yaml (an IANA name, e.g. Europe/Dublin).
+# timezone: Europe/Dublin
+# Optional: only EUR is supported for now.
+# currency: EUR
+
+# Sources to load, keyed by registered source name (`just tenants` lists them). Empty means
+# the tenant is configured but loads nothing. Each block's settings are defined by the source
+# module; add `enabled: false` to keep settings without loading.
+sources: {}

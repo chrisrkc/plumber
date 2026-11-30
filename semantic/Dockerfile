@@ -15,6 +15,9 @@
 # Uses: the base image cubejs/cube (pinned tag, as AGENTS.md requires for images);
 #   semantic/cube.js, semantic/model/, semantic/tools/. Tenant configs are NOT copied: compose
 #   mounts the tenants folder read-only at /cube/tenants at run time (PLUMBER_TENANTS_DIR).
+#   model/ holds no cubes or views in Phase 0 (only .gitkeep files, which Cube ignores), so
+#   Cube serves an empty catalogue; the smoke stack mounts a synthetic fixture model over
+#   /cube/conf/model instead (scripts/smoke/compose.smoke.yaml).
 
 # Cube Core, pinned to an exact tag (ADR 0009 records this version). The image also ships the
 # node modules cube.js and tools/ require (jsonwebtoken, @cubejs-backend/api-gateway).

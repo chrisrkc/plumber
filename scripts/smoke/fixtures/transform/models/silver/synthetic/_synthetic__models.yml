@@ -1,0 +1,17 @@
+# Fixture only: key tests for the synthetic Silver models.
+# Copied into test images by pipelines/Dockerfile (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+models:
+  - name: slv_synthetic__items
+    columns:
+      - name: item_id
+        data_tests: [unique, not_null]
+  - name: slv_synthetic__observations
+    columns:
+      - name: observation_id
+        data_tests: [unique, not_null]
+      - name: item_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('slv_synthetic__items')
+                field: item_id

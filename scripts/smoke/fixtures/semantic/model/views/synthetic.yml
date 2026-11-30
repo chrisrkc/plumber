@@ -1,0 +1,12 @@
+# Fixture only: the public view over the synthetic cube, so the smoke test can check Cube's
+# REST API and the MCP server's get_metric end to end (synthetic.observed_amount).
+# Mounted only into the smoke stack's `cube` service (scripts/smoke/compose.smoke.yaml).
+views:
+  - name: synthetic
+    description: Synthetic test metrics. No meaning; fixtures only.
+    cubes:
+      - join_path: synthetic_observations
+        includes:
+          - observed_amount
+          - observed_on
+          - category

@@ -1,0 +1,18 @@
+# Fixture tenant for the isolated smoke stack and unit tests. Synthetic data only.
+#
+# What: a second test-only tenant with different synthetic data, so tenant isolation can be
+#   checked (each tenant must get its own answers). It sets no timezone, so it takes the
+#   platform default from config/defaults.yaml.
+# Why: docs/adr/0015-test-isolation-and-empty-catalogue.md.
+# Component: mounted read-only as the tenants folder of the smoke stack
+#   (scripts/smoke/compose.smoke.yaml); copied into the pipelines test image.
+# Used by: scripts/smoke/smoke_test.py, pipelines/tests/.
+# Uses: the synthetic source (scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py).
+id: smoke_beta
+name: Smoke test tenant beta (synthetic)
+sources:
+  synthetic:
+    seed: 2
+    items: 7
+    days: 90
+    start_date: 2025-02-01

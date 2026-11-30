@@ -1,0 +1,192 @@
+# Isolated smoke-test stack: compose.yaml plus this overlay, as Compose project plumber-smoke.
+#
+#   docker compose -p plumber-smoke -f compose.yaml -f scripts/smoke/compose.smoke.yaml \
+#     --env-file scripts/smoke/smoke.env ...                (what `just smoke` runs)
+#
+# What: overrides that turn the production stack into a throwaway test stack: its own project
+#   name (so its containers, network and volumes are plumber-smoke_*), no published host ports,
+#   synthetic fixture tenants, the synthetic source and dbt models (image target `smoke`), the
+#   synthetic Cube model, and test-only services: a production-model Cube (`cube-baseline`)
+#   with an MCP server over it (`mcp-empty`), an MCP server with no tenant
+#   (`mcp-unconfigured`), and the `smoke` test runner itself.
+# Why: `just smoke` must start fresh and check every layer on synthetic data without loading
+#   anything into your stack, reading your .env or private tenant configs, or touching your
+#   volumes (docs/adr/0015-test-isolation-and-empty-catalogue.md). `--env-file` replaces .env,
+#   so the stack uses only the throwaway values in scripts/smoke/smoke.env.
+# Component: host tooling (Docker Compose). Only `just smoke` / `just smoke-down` use it.
+# Used by: the justfile (smoke_compose), scripts/smoke/smoke_test.py (service names below).
+# Uses: compose.yaml (every production service), scripts/smoke/smoke.env, the fixture folders
+#   under scripts/smoke/fixtures/, scripts/smoke/Dockerfile, the `smoke` stage of
+#   pipelines/Dockerfile. Relative paths resolve from the repo root (compose.yaml's folder).
+#
+# Safety: the `name:` below means even a command that forgets `-p` targets plumber-smoke, not
+# your plumber project. Every volume carries the label org.plumber.smoke=true, which the
+# justfile checks before it removes anything.
+
+name: plumber-smoke
+
+x-smoke-pipelines: &smoke-pipelines
+  # Runtime image plus the synthetic source and dbt models; never tagged :dev.
+  image: plumber-pipelines:smoke
+  build:
+    target: smoke
+
+x-fixture-tenants: &fixture-tenants ./scripts/smoke/fixtures/tenants:/opt/plumber/tenants:ro
+
+# Cube's settings, repeated for cube-baseline (YAML anchors don't cross files).
+x-cube-env: &cube-env
+  CUBEJS_DB_TYPE: postgres
+  CUBEJS_DB_HOST: postgres
+  CUBEJS_DB_PORT: "5432"
+  CUBEJS_DB_NAME: warehouse
+  CUBEJS_DB_USER: cube_reader
+  CUBEJS_DB_PASS: ${CUBE_DB_PASSWORD:?Missing in scripts/smoke/smoke.env}
+  CUBEJS_API_SECRET: ${CUBE_API_SECRET:?Missing in scripts/smoke/smoke.env}
+  CUBEJS_DEV_MODE: "false"
+  CUBEJS_CACHE_AND_QUEUE_DRIVER: memory
+  CUBEJS_TELEMETRY: "false"
+  PLUMBER_TENANTS_DIR: /cube/tenants
+
+x-cube-health: &cube-health
+  test: ["CMD", "node", "-e", "fetch('http://localhost:4000/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  interval: 5s
+  timeout: 5s
+  retries: 24
+  start_period: 20s
+
+x-mcp-health: &mcp-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+  interval: 5s
+  timeout: 5s
+  retries: 24
+  start_period: 10s
+
+services:
+  # Fresh volume on every `just smoke`, so infra/postgres/init/01-init.sql runs again.
+  postgres:
+    ports: !reset []
+
+  dagster-code:
+    <<: *smoke-pipelines
+    volumes:
+      # Same target as compose.yaml's tenants mount, so this replaces it.
+      - *fixture-tenants
+    environment:
+      PLUMBER_DAGSTER_UI_URL: http://dagster-webserver:3000
+
+  dagster-webserver:
+    <<: *smoke-pipelines
+    ports: !reset []
+
+  dagster-daemon:
+    <<: *smoke-pipelines
+
+  # The production Cube image with the synthetic fixture model mounted over its (empty) model.
+  cube:
+    image: plumber-cube:smoke
+    ports: !reset []
+    environment:
+      CUBEJS_DEV_MODE: "false"
+    volumes:
+      - ./scripts/smoke/fixtures/tenants:/cube/tenants:ro
+      - ./scripts/smoke/fixtures/semantic/model:/cube/conf/model:ro
+
+  mcp:
+    image: plumber-mcp:smoke
+    ports: !reset []
+    environment:
+      PLUMBER_MCP_TENANT: smoke_alpha
+
+  # Production Cube model as shipped (no cubes or views): the empty-catalogue baseline.
+  cube-baseline:
+    image: plumber-cube:smoke
+    build:
+      context: ./semantic
+    environment: *cube-env
+    volumes:
+      - ./scripts/smoke/fixtures/tenants:/cube/tenants:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck: *cube-health
+
+  # A configured tenant over the empty catalogue: get_metric must say no metrics exist yet.
+  mcp-empty:
+    image: plumber-mcp:smoke
+    build:
+      context: ./serving
+      target: runtime
+    environment:
+      PLUMBER_MCP_TENANT: smoke_alpha
+      CUBE_API_URL: http://cube-baseline:4000/cubejs-api/v1
+      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in scripts/smoke/smoke.env}
+      MCP_ALLOWED_HOSTS: localhost:*,127.0.0.1:*,mcp-empty:*
+    depends_on:
+      cube-baseline:
+        condition: service_healthy
+    healthcheck: *mcp-health
+
+  # No tenant at all: healthy, and get_metric must say no tenant is configured.
+  mcp-unconfigured:
+    image: plumber-mcp:smoke
+    build:
+      context: ./serving
+      target: runtime
+    environment:
+      PLUMBER_MCP_TENANT: ""
+      CUBE_API_URL: http://cube-baseline:4000/cubejs-api/v1
+      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in scripts/smoke/smoke.env}
+      MCP_ALLOWED_HOSTS: localhost:*,127.0.0.1:*,mcp-unconfigured:*
+    healthcheck: *mcp-health
+
+  # The test runner (`just smoke` runs it with `docker compose run`). It talks to each
+  # service as an outside client would: Postgres as plumber (independent SQL), as cube_reader
+  # and dagster (permission checks), Dagster's GraphQL API, Cube's REST API (it signs its own
+  # tokens) and the MCP servers. Shares no code with the services.
+  smoke:
+    image: plumber-smoke:smoke
+    build:
+      context: ./scripts/smoke
+    profiles: ["smoke"]
+    environment:
+      PLUMBER_TENANTS_DIR: /opt/plumber/tenants
+      WAREHOUSE_HOST: postgres
+      WAREHOUSE_PORT: "5432"
+      WAREHOUSE_DB: warehouse
+      WAREHOUSE_USER: plumber
+      WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in scripts/smoke/smoke.env}
+      CUBE_READER_PASSWORD: ${CUBE_DB_PASSWORD:?Missing in scripts/smoke/smoke.env}
+      DAGSTER_DB_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in scripts/smoke/smoke.env}
+      DAGSTER_URL: http://dagster-webserver:3000
+      CUBE_API_URL: http://cube:4000/cubejs-api/v1
+      CUBE_BASELINE_URL: http://cube-baseline:4000/cubejs-api/v1
+      CUBE_API_SECRET: ${CUBE_API_SECRET:?Missing in scripts/smoke/smoke.env}
+      MCP_URL: http://mcp:8000/mcp
+      MCP_EMPTY_URL: http://mcp-empty:8000/mcp
+      MCP_UNCONFIGURED_URL: http://mcp-unconfigured:8000/mcp
+      PLUMBER_MCP_TENANT: smoke_alpha
+      # Seconds each pipeline round may take; override from the shell if your machine is slow.
+      SMOKE_PIPELINE_TIMEOUT: ${SMOKE_PIPELINE_TIMEOUT:-900}
+    volumes:
+      - *fixture-tenants
+    depends_on:
+      dagster-webserver:
+        condition: service_healthy
+      dagster-daemon:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+      mcp-empty:
+        condition: service_healthy
+      mcp-unconfigured:
+        condition: service_healthy
+
+# Resolved names plumber-smoke_pgdata and plumber-smoke_dagster_storage; the justfile's
+# smoke_volumes lists the same names for its ownership check, so change them together.
+volumes:
+  pgdata:
+    labels:
+      org.plumber.smoke: "true"
+  dagster_storage:
+    labels:
+      org.plumber.smoke: "true"

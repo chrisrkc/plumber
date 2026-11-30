@@ -1,6 +1,6 @@
 # 0006. Ingestion: dlt
 
-- Status: accepted
+- Status: accepted; dataset name superseded by [0012](0012-medallion-schemas.md), dummy source and platform-wide column/nesting rules by [0014](0014-source-contract.md)
 - Date: 2026-11-26
 
 Sources are loaded into `<tenant>_raw` with dlt, one dlt pipeline per tenant and source.

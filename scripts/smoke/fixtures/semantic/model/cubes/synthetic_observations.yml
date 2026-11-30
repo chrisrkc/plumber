@@ -1,0 +1,39 @@
+# Fixture only: a private cube over the synthetic Gold model. Never part of the production
+# Cube image; scripts/smoke/compose.smoke.yaml mounts this model folder read-only over
+# /cube/conf/model in the smoke stack's `cube` service only
+# (docs/adr/0015-test-isolation-and-empty-catalogue.md).
+#
+# Follows the production model rules (AGENTS.md, "Cube model"): private cube, reads
+# <tenant>_gold via the token's tenant, every measure has a description and a unit.
+cubes:
+  - name: synthetic_observations
+    # The tenant from the signed API token picks the schema, e.g. smoke_alpha_gold.
+    sql_table: "{COMPILE_CONTEXT.securityContext.tenant}_gold.fct_synthetic_observations"
+    public: false
+
+    measures:
+      - name: observed_amount
+        title: Observed amount (synthetic)
+        description: Sum of synthetic observation amounts. Test data only, no meaning.
+        sql: amount
+        type: sum
+        meta:
+          unit: units
+
+    dimensions:
+      - name: observation_id
+        sql: observation_id
+        type: number
+        primary_key: true
+
+      - name: observed_on
+        title: Observation date
+        description: Day of the synthetic observation.
+        sql: observed_on
+        type: time
+
+      - name: category
+        title: Category
+        description: red, green or blue.
+        sql: category
+        type: string

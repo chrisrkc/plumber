@@ -1,6 +1,6 @@
 # 0005. Multi-tenancy: one config file and one schema set per tenant
 
-- Status: accepted
+- Status: accepted; schema names superseded by [0012](0012-medallion-schemas.md), tenant file location and repo hygiene by [0013](0013-tenant-defaults-and-onboarding.md)
 - Date: 2026-11-26
 
 Each tenant has one YAML file in `tenants/` and its own set of Postgres schemas, one per layer.

@@ -1,6 +1,6 @@
 # 0007. Modelling: dbt-core on Postgres, staging → intermediate → marts
 
-- Status: accepted
+- Status: accepted; layers and access superseded by [0012](0012-medallion-schemas.md)
 - Date: 2026-11-26
 
 Raw data is modelled with dbt-core and dbt-postgres in three layers, run once per tenant.

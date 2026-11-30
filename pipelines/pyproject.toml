@@ -52,7 +52,7 @@ plumber = "plumber.cli:main"
 
 # Dev-only dependencies, installed only in the `test` stage of pipelines/Dockerfile
 # (`uv sync --locked` without --no-dev). dlt[duckdb] lets the tests load into an in-process
-# DuckDB file instead of Postgres (tests/test_dummy_source.py).
+# DuckDB file instead of Postgres (tests/test_ingest.py).
 [dependency-groups]
 dev = [
     "pytest>=9,<10",

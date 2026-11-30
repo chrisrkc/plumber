@@ -1,6 +1,6 @@
 # 0008. Orchestration: Dagster, one partition per tenant
 
-- Status: accepted; the schedule is superseded by [0011](0011-tenant-timezone-and-currency.md)
+- Status: accepted; the schedule is superseded by [0011](0011-tenant-timezone-and-currency.md), asset names and groups by [0012](0012-medallion-schemas.md) and [0014](0014-source-contract.md)
 - Date: 2026-11-26
 
 Dagster runs ingestion and modelling as software-defined assets, partitioned by tenant,

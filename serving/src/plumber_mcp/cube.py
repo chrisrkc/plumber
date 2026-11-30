@@ -16,7 +16,8 @@ Used by: plumber_mcp.server (CubeClient, Catalogue, CubeError, parse_catalogue; 
 Uses: Cube's REST API at CUBE_API_URL (http://cube:4000/cubejs-api/v1 in compose.yaml):
     /meta (the compiled model for the token's tenant) and /load (run a query). Tokens are
     HS256 JWTs signed with CUBE_API_SECRET, which semantic/cube.js verifies (checkAuth). The
-    members come from semantic/model/views/finance.yml; `meta.unit` from the cube measures.
+    members come from the public views in semantic/model/views/ (none in Phase 0, so the
+    catalogue is empty); `meta.unit` from the cube measures.
 """
 
 import asyncio
@@ -35,8 +36,8 @@ class CubeError(RuntimeError):
 @dataclass(frozen=True)
 class Member:
     # One measure or dimension of a public view, as listed by Cube's /meta endpoint.
-    name: str  # full Cube name, e.g. finance.invoiced_revenue
-    short: str  # name without the view, e.g. invoiced_revenue
+    name: str  # full Cube name, e.g. <view>.<measure>
+    short: str  # name without the view, e.g. <measure>
     view: str
     title: str
     description: str
@@ -53,8 +54,8 @@ class Catalogue:
     time_dimensions: dict[str, Member] = field(default_factory=dict)  # view -> time dimension
 
     def metric(self, name: str) -> Member | None:
-        # Accepts the short name (invoiced_revenue) or the full Cube name
-        # (finance.invoiced_revenue). None means "not in the catalogue": the caller refuses it.
+        # Accepts the short name (<measure>) or the full Cube name (<view>.<measure>). None
+        # means "not in the catalogue": the caller refreshes once, then refuses it.
         if name in self.metrics:
             return self.metrics[name]
         return next((m for m in self.metrics.values() if m.name == name), None)
@@ -64,7 +65,7 @@ def parse_catalogue(meta: dict[str, Any]) -> Catalogue:
     # Build the catalogue from Cube's /meta response. This is the allow-list the server
     # validates every get_metric argument against, so what it skips matters:
     #   - anything that is not a view (cubes are private; Cube lists them anyway in dev mode,
-    #     which serving/tests/test_server.py simulates with a private `invoices` cube),
+    #     which serving/tests/test_server.py simulates with a private cube),
     #   - views or members marked not public / not visible.
     # It is also used once at startup (server.fetch_catalogue_at_startup) to write the tool
     # description.
@@ -95,7 +96,7 @@ def parse_catalogue(meta: dict[str, Any]) -> Catalogue:
 
 def _member(raw: dict[str, Any], view: str) -> Member:
     # Cube names members "<view>.<member>"; prefixed join members look like
-    # "finance.customers_county" (see `prefix: true` in semantic/model/views/finance.yml).
+    # "<view>.<cube>_<member>" (`prefix: true` on a view's join path).
     # The unit comes from the measure's `meta.unit` in the cube YAML.
     name = raw["name"]
     return Member(
@@ -129,9 +130,10 @@ class CubeClient:
         self._secret = secret
         self._token_ttl = token_ttl_seconds
         self._http = http or httpx.AsyncClient(timeout=30)
-        # Cached catalogue, refreshed after catalogue_ttl_seconds (60 s by default), so a
-        # model change in Cube shows up in validation without restarting the server (the tool
-        # description, written at startup, still needs a restart).
+        # Cached catalogue, refreshed after catalogue_ttl_seconds (60 s by default) or on
+        # demand (server.get_metric refreshes once when a name is missing), so a model change
+        # in Cube shows up in validation without restarting the server (the tool description,
+        # written at startup, still needs a restart).
         self._catalogue: Catalogue | None = None
         self._catalogue_at = 0.0
         self._catalogue_ttl = catalogue_ttl_seconds

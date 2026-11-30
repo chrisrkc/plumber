@@ -8,7 +8,7 @@
 //   the token-based tenancy; semantic/README.md shows the recipe.
 // Component: the `cube` container. Copied to /cube/conf/tools/ at image build time
 //   (semantic/Dockerfile); run on demand with `docker compose exec`.
-// Used by: the justfile recipe `cube-token` (`just cube-token demo_alpha`, which passes no
+// Used by: the justfile recipe `cube-token` (`just cube-token <tenant>`, which passes no
 //   minutes, so 60). Use the output as the Authorization header against
 //   http://localhost:4000/cubejs-api/v1 (port from CUBE_PORT in .env).
 // Uses: env var CUBEJS_API_SECRET (compose.yaml sets it from CUBE_API_SECRET); the

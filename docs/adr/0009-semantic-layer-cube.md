@@ -1,6 +1,6 @@
 # 0009. Semantic layer: Cube, tenant from a signed token
 
-- Status: accepted
+- Status: accepted; the schema Cube reads (`_marts` -> `_gold`) superseded by [0012](0012-medallion-schemas.md), the v0 model removed by [0015](0015-test-isolation-and-empty-catalogue.md)
 - Date: 2026-11-26
 
 Metrics are defined once in Cube and served over its REST API; each API token names one

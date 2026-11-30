@@ -1,21 +1,23 @@
-"""Run a tenant's sources into its raw schema (<tenant>_raw) with dlt.
+"""Run a tenant's enabled sources into its Bronze schema (<tenant>_bronze) with dlt.
 
-What: ingest_tenant() runs every source configured in a tenant's file (v0: only `dummy`) as a
-    dlt pipeline into the Postgres warehouse, and reports rows loaded / rows in each table.
-Why: dlt is the ingestion tool (docs/adr/0006-ingestion-dlt.md): pipeline `<tenant>_<source>`,
-    dataset `<tenant>_raw`, tables `<source>_<table>`, `merge` on primary keys so reruns never
-    duplicate rows. Keeping this in one function means the CLI and Dagster load data the same
-    way.
-Component: dlt ingestion. Runs at run time inside the plumber-pipelines image: in dagster-code
-    (as part of a Dagster run) or in the one-off `pipelines` service (`just ingest`). Writes to
-    the `warehouse` database on the `postgres` service as the `plumber` role.
-Used by: plumber/cli.py (`plumber ingest`, i.e. `just ingest <tenant>|all`);
-    plumber/definitions.py (asset `ingest_dummy`); pipelines/tests/test_dummy_source.py (with a
-    DuckDB destination instead of Postgres).
-Uses: plumber.sources.dummy (SOURCE_NAME, dummy_source, table_names), plumber.tenants (Tenant,
-    Tenant.schema), env vars WAREHOUSE_HOST, WAREHOUSE_PORT, WAREHOUSE_DB, WAREHOUSE_USER,
-    WAREHOUSE_PASSWORD (set by compose.yaml `x-warehouse-env` from .env).
-    Downstream, transform/models/staging/dummy/_dummy__sources.yml reads the tables it writes.
+What: ingest_source() runs one registered source for one tenant as a dlt pipeline into the
+    warehouse and reports rows loaded / rows now in each Bronze table; ingest_tenant() does
+    that for every source the tenant has enabled. A tenant with no enabled sources loads
+    nothing and makes no network calls.
+Why: dlt is the ingestion tool (docs/adr/0006-ingestion-dlt.md): pipeline
+    `<tenant>_<source>`, dataset `<tenant>_bronze` (docs/adr/0012-medallion-schemas.md),
+    tables `<source>_<table>`. What a source loads, and how, is declared by its SourceSpec
+    (docs/adr/0014-source-contract.md); this module checks the
+    source keeps to that declaration. The CLI and Dagster both call these functions, so they
+    load data the same way.
+Component: dlt ingestion. Runs inside the plumber-pipelines image: in dagster-code (Dagster
+    runs) or the one-off `pipelines` service (`just ingest`). Writes to the `warehouse`
+    database as the `plumber` role.
+Used by: plumber/cli.py (`plumber ingest`), plumber/definitions.py (one ingest asset per
+    registered source), pipelines/tests/test_ingest.py (DuckDB destination).
+Uses: plumber.sources (SourceRegistry, SourceSpec, SourceContext), plumber.tenants (Tenant);
+    env vars WAREHOUSE_HOST, WAREHOUSE_PORT, WAREHOUSE_DB, WAREHOUSE_USER, WAREHOUSE_PASSWORD
+    (compose.yaml `x-warehouse-env`).
 """
 
 from __future__ import annotations
@@ -27,20 +29,27 @@ from typing import Any
 import dlt
 from dlt.common.destination import Destination
 
-from plumber.sources import dummy
+from plumber.sources import (
+    SourceConfig,
+    SourceContext,
+    SourceContractError,
+    SourceRegistry,
+    SourceSpec,
+    default_registry,
+)
 from plumber.tenants import Tenant
 
 
 @dataclass(frozen=True)
 class IngestResult:
     """Outcome of loading one source for one tenant. Printed by `plumber ingest` and turned
-    into asset metadata (rows_loaded, rows_total) by definitions.ingest_dummy."""
+    into asset metadata (rows_loaded, rows_total) by the Dagster ingest assets."""
 
     tenant_id: str
     source: str
     dataset: str
-    loaded: dict[str, int]  # rows written by this run, per table
-    totals: dict[str, int]  # rows now in the destination, per table
+    loaded: dict[str, int]  # rows written by this run, per Bronze table
+    totals: dict[str, int]  # rows now in the destination, per Bronze table
 
 
 def warehouse_destination() -> Destination[Any, Any]:
@@ -71,17 +80,54 @@ def pipeline_for(
     destination: Destination[Any, Any],
     pipelines_dir: str | None = None,
 ) -> dlt.Pipeline:
-    """The dlt pipeline for one tenant and source, e.g. `demo_alpha_dummy` -> demo_alpha_raw.
+    """The dlt pipeline for one tenant and source, e.g. `football_research_<source>` ->
+    football_research_bronze.
 
     pipeline_name keeps dlt's per-pipeline working state separate per tenant and source.
-    dataset_name is the Postgres schema the tables land in. pipelines_dir is dlt's local
-    working folder (dlt's default when None); tests pass a temp folder.
+    dataset_name is the Postgres schema the tables land in (dlt also creates
+    `<dataset>_staging` for merge loads). pipelines_dir is dlt's local working folder (dlt's
+    default when None); tests pass a temp folder.
     """
     return dlt.pipeline(
         pipeline_name=f"{tenant.id}_{source_name}",
         destination=destination,
-        dataset_name=tenant.schema("raw"),
+        dataset_name=tenant.schema("bronze"),
         pipelines_dir=pipelines_dir,
+    )
+
+
+def ingest_source(
+    tenant: Tenant,
+    spec: SourceSpec,
+    config: SourceConfig,
+    destination: Destination[Any, Any] | None = None,
+    pipelines_dir: str | None = None,
+) -> IngestResult:
+    """Load one source for one tenant. Raises if the source breaks its declaration or a dlt
+    load job fails."""
+    destination = destination or warehouse_destination()
+    source = spec.build(config, SourceContext(tenant_id=tenant.id, timezone=tenant.timezone))
+    # The source must produce exactly the tables it declared, so the Dagster assets, the
+    # row counts and dbt's source declarations all describe what really lands in Bronze.
+    declared = set(spec.bronze_tables())
+    produced = set(source.resources.keys())
+    if produced != declared:
+        raise SourceContractError(
+            f"source {spec.name}: resources {sorted(produced)} differ from the declared "
+            f"tables {sorted(declared)}"
+        )
+    pipeline = pipeline_for(tenant, spec.name, destination, pipelines_dir)
+    info = pipeline.run(source)
+    info.raise_on_failed_jobs()
+    tables = spec.bronze_tables()
+    # Rows dlt normalized (i.e. wrote) in this run, per table.
+    row_counts = pipeline.last_trace.last_normalize_info.row_counts
+    return IngestResult(
+        tenant_id=tenant.id,
+        source=spec.name,
+        dataset=pipeline.dataset_name,
+        loaded={t: row_counts.get(t, 0) for t in tables},
+        totals=_table_totals(pipeline, tables),
     )
 
 
@@ -89,43 +135,25 @@ def ingest_tenant(
     tenant: Tenant,
     destination: Destination[Any, Any] | None = None,
     pipelines_dir: str | None = None,
+    registry: SourceRegistry | None = None,
 ) -> list[IngestResult]:
-    """Load every configured source for one tenant. Raises if any load job fails."""
-    # Default: the real warehouse. Tests inject a DuckDB destination instead.
-    destination = destination or warehouse_destination()
+    """Load every enabled source of one tenant, in name order. [] if none are enabled."""
+    registry = registry if registry is not None else default_registry()
     results: list[IngestResult] = []
-
-    # One block per source type. The dummy source is wired in four places: its field in
-    # tenants.SourcesConfig, its module sources/dummy.py, this block, and the Dagster asset
-    # definitions.ingest_dummy (plus its dbt sources file under transform/).
-    if tenant.sources.dummy is not None:
-        pipeline = pipeline_for(tenant, dummy.SOURCE_NAME, destination, pipelines_dir)
-        # The dlt source declares tables, primary keys, column types and write_disposition
-        # "merge" (sources/dummy.py), so a rerun updates rows rather than appending them.
-        info = pipeline.run(dummy.dummy_source(tenant.sources.dummy))
-        info.raise_on_failed_jobs()
-        tables = dummy.table_names()
-        # Rows dlt normalized (i.e. wrote) in this run, per table.
-        row_counts = pipeline.last_trace.last_normalize_info.row_counts
-        results.append(
-            IngestResult(
-                tenant_id=tenant.id,
-                source=dummy.SOURCE_NAME,
-                dataset=pipeline.dataset_name,
-                loaded={t: row_counts.get(t, 0) for t in tables},
-                totals=_table_totals(pipeline, tables),
-            )
-        )
-
+    for name, config in tenant.enabled_sources.items():
+        spec = registry.get(name)
+        if spec is None:  # tenants.py already refuses unregistered sources
+            raise SourceContractError(f"source {name!r} is not registered")
+        results.append(ingest_source(tenant, spec, config, destination, pipelines_dir))
     return results
 
 
 def _table_totals(pipeline: dlt.Pipeline, tables: list[str]) -> dict[str, int]:
     """Count rows now in each destination table (works for Postgres and DuckDB).
 
-    After a rerun these totals must equal the first run's, which is how the tests check that
-    merge loads don't duplicate rows. Table names come from the source module, not from user
-    input, and are quoted and schema-qualified by dlt's SQL client.
+    After a rerun these totals must equal the first run's when the source returned the same
+    data, which is how the tests check that loads don't duplicate rows. Table names come from
+    the SourceSpec, not from user input, and are quoted and schema-qualified by dlt.
     """
     totals: dict[str, int] = {}
     with pipeline.sql_client() as client:

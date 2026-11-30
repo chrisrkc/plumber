@@ -181,19 +181,19 @@
         <li><a href="#c-changes">Common changes</a></li>
       </ol>
     </li>
-    <li><a href="#security">6. Security and v0 limits</a></li>
+    <li><a href="#security">6. Security and current limits</a></li>
   </ol>
 </nav>
 
 <main>
 <header>
-  <p class="eyebrow">Plumber · v0 · November 2026</p>
+  <p class="eyebrow">Plumber · v0.1 Phase 0 · November 2026</p>
   <h1>Plumber architecture</h1>
   <p class="lede">How the platform is put together, how to reach each part of it, and where each
   setting lives. Plumber loads data per tenant, models it, defines metrics in a semantic layer
   and serves them to AI clients over MCP. Everything runs in Docker on one machine.</p>
-  <pre class="flowline"><code>dlt → Postgres &lt;tenant&gt;_raw → dbt → &lt;tenant&gt;_marts → Cube → MCP server → AI client
-(orchestrated by Dagster, one partition per tenant)</code></pre>
+  <pre class="flowline"><code>dlt → &lt;tenant&gt;_bronze → dbt → &lt;tenant&gt;_silver → &lt;tenant&gt;_gold → Cube → MCP server → AI client
+(Postgres; orchestrated by Dagster, one partition per tenant)</code></pre>
   <p>Links to source files are relative to this file, so they work when you open it from a clone
   (<code>docs/architecture.html</code>). The code is the source of truth; the reasons behind each
   choice are in the decision records in <a href="adr/"><code>docs/adr/</code></a>.</p>
@@ -205,26 +205,29 @@
     <div class="fact"><b>Services</b><span><code>postgres</code>, <code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code>, <code>cube</code>, <code>mcp</code></span></div>
     <div class="fact"><b>Host ports (127.0.0.1 only)</b><span>3000 Dagster · 4000 Cube · 5432 Postgres · 8000 MCP</span></div>
     <div class="fact"><b>Databases</b><span><code>warehouse</code> for data, <code>dagster</code> for Dagster's metadata</span></div>
-    <div class="fact"><b>Database roles</b><span><code>plumber</code> writes, <code>cube_reader</code> reads marts, <code>dagster</code> owns its own database</span></div>
-    <div class="fact"><b>Tenants</b><span><code>demo_alpha</code>, <code>demo_beta</code>: fictional data from the dummy source</span></div>
-    <div class="fact"><b>Metric</b><span><code>invoiced_revenue</code> (EUR) in the Cube view <code>finance</code></span></div>
+    <div class="fact"><b>Database roles</b><span><code>plumber</code> writes, <code>cube_reader</code> reads Gold only, <code>dagster</code> owns its own database</span></div>
+    <div class="fact"><b>Tenants</b><span>none committed: private files in <code>TENANTS_DIR</code>, over <code>config/defaults.yaml</code>; zero tenants is valid</span></div>
+    <div class="fact"><b>Sources, models, metrics</b><span>none yet (Phase 0): empty catalogue; proven on synthetic fixtures by <code>just smoke</code></span></div>
   </div>
-  <p>From a fresh clone: <code>just up</code> starts the stack, <code>just pipeline</code> loads and
-  models every tenant, <code>just smoke</code> checks every layer end to end. See the
-  <a href="../README.md">README</a> for setup.</p>
+  <p>From a fresh clone: <code>just up</code> starts the stack (healthy with no tenants),
+  <code>just test</code> runs the unit tests, and <code>just smoke</code> checks every layer end to end
+  on synthetic data in a separate, throwaway stack. See the <a href="../README.md">README</a> for
+  setup and for adding a tenant.</p>
 </section>
 
 <!-- ============================================================ -->
 <section id="components">
   <h2>1. Components</h2>
-  <p>Dagster runs two steps per tenant inside its code location: dlt loads raw data into
-  Postgres, then dbt builds the models. Cube reads only the finished marts and turns them into
-  named metrics. The MCP server is the only part AI clients talk to, and it only talks to Cube.</p>
+  <p>Dagster runs two steps per tenant inside its code location: dlt loads each enabled source
+  into the tenant's Bronze schema, then dbt builds the Silver and Gold models. Cube reads only
+  Gold and turns it into named metrics. The MCP server is the only part AI clients talk to, and
+  it only talks to Cube. In Phase 0 no source, model or view ships yet, so Dagster has no
+  assets and Cube's catalogue is empty; the diagram shows the shape they plug into.</p>
 
   <div class="figure">
   <svg viewBox="0 0 1100 700" role="img" aria-labelledby="cd-title cd-desc">
     <title id="cd-title">Plumber component diagram</title>
-    <desc id="cd-desc">Tenant config files define Dagster's partitions and the tenants Cube accepts. Dagster's code location runs dlt, which loads the tenant's raw schema in the Postgres warehouse database, and dbt, which builds the staging, intermediate and marts schemas. Cube reads the marts as the read-only cube_reader role and exposes the finance view. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
+    <desc id="cd-desc">Tenant config files (private, over committed defaults) define Dagster's partitions and the tenants Cube accepts. Dagster's code location runs dlt, which loads each registered source into the tenant's Bronze schema in the Postgres warehouse database, and dbt, which builds the Silver and Gold schemas. Cube reads Gold as the read-only cube_reader role and exposes public views. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
     <defs>
       <marker id="cf" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-flow"/></marker>
       <marker id="cc" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-ctl"/></marker>
@@ -232,8 +235,8 @@
 
     <!-- Config -->
     <rect class="g-cfg" x="250" y="18" width="200" height="52" rx="8"/>
-    <text class="t-title" x="266" y="40">tenants/&lt;id&gt;.yaml</text>
-    <text class="t-sub" x="266" y="58">one config file per tenant</text>
+    <text class="t-title" x="266" y="40">TENANTS_DIR/&lt;id&gt;.yaml</text>
+    <text class="t-sub" x="266" y="58">private, over config/defaults</text>
     <path class="e-ctl" d="M450,44 H925 V330" marker-end="url(#cc)"/>
     <text class="t-edge" x="933" y="306">known tenants</text>
 
@@ -244,8 +247,8 @@
     <text class="t-title" x="56" y="152">dagster-code</text>
     <text class="t-sub" x="56" y="171">code location plumber.definitions · job pipeline · one partition per tenant</text>
     <rect class="b" x="56" y="186" width="128" height="56" rx="6"/>
-    <text class="t-title" x="68" y="209">ingest_dummy</text>
-    <text class="t-sub" x="68" y="229">dlt pipeline</text>
+    <text class="t-title" x="68" y="209">ingest_&lt;source&gt;</text>
+    <text class="t-sub" x="68" y="229">one per registered source</text>
     <rect class="b" x="208" y="186" width="444" height="56" rx="6"/>
     <text class="t-title" x="220" y="209">dbt_models</text>
     <text class="t-sub" x="220" y="229">dagster-dbt: dbt build for the run's tenant (models + tests)</text>
@@ -264,36 +267,29 @@
     <rect class="g-store2" x="40" y="338" width="620" height="214" rx="10"/>
     <text class="t-head" x="644" y="360" text-anchor="end">database warehouse · owner plumber</text>
 
-    <rect class="b-store" x="56" y="388" width="128" height="90" rx="6"/>
-    <text class="t-title" x="68" y="411">_raw</text>
+    <rect class="b-store" x="56" y="388" width="160" height="90" rx="6"/>
+    <text class="t-title" x="68" y="411">_bronze</text>
     <text class="t-sub" x="68" y="431">loaded by dlt</text>
-    <text class="t-sub" x="68" y="449">dummy_* tables</text>
+    <text class="t-sub" x="68" y="449">&lt;source&gt;_&lt;table&gt;</text>
     <text class="t-sub" x="68" y="467">+ _dlt_* state</text>
 
-    <rect class="b-store" x="208" y="388" width="128" height="90" rx="6"/>
-    <text class="t-title" x="220" y="411">_staging</text>
-    <text class="t-sub" x="220" y="431">views</text>
-    <text class="t-sub" x="220" y="449">stg_dummy__*</text>
-    <text class="t-sub" x="220" y="467">rename and cast</text>
+    <rect class="b-store" x="264" y="388" width="160" height="90" rx="6"/>
+    <text class="t-title" x="276" y="411">_silver</text>
+    <text class="t-sub" x="276" y="431">tables, built by dbt</text>
+    <text class="t-sub" x="276" y="449">cleaned, conformed</text>
+    <text class="t-sub" x="276" y="467">entities</text>
 
-    <rect class="b-store" x="360" y="388" width="128" height="90" rx="6"/>
-    <text class="t-title" x="372" y="411">_intermediate</text>
-    <text class="t-sub" x="372" y="431">views</text>
-    <text class="t-sub" x="372" y="449">int_invoices_…</text>
-    <text class="t-sub" x="372" y="467">joins, logic</text>
+    <rect class="b-store" x="480" y="388" width="160" height="90" rx="6"/>
+    <text class="t-title" x="492" y="411">_gold</text>
+    <text class="t-sub" x="492" y="431">tables, built by dbt</text>
+    <text class="t-sub" x="492" y="449">metric-ready</text>
+    <text class="t-sub" x="492" y="467">fct_* / dim_*</text>
 
-    <rect class="b-store" x="512" y="388" width="128" height="90" rx="6"/>
-    <text class="t-title" x="524" y="411">_marts</text>
-    <text class="t-sub" x="524" y="431">tables</text>
-    <text class="t-sub" x="524" y="449">fct_invoices</text>
-    <text class="t-sub" x="524" y="467">dim_customers</text>
+    <path class="e-flow" d="M216,433 H264" marker-end="url(#cf)"/>
+    <path class="e-flow" d="M424,433 H480" marker-end="url(#cf)"/>
 
-    <path class="e-flow" d="M184,433 H208" marker-end="url(#cf)"/>
-    <path class="e-flow" d="M336,433 H360" marker-end="url(#cf)"/>
-    <path class="e-flow" d="M488,433 H512" marker-end="url(#cf)"/>
-
-    <text class="t-sub" x="56" y="508">Each tenant has its own set: demo_alpha_raw … demo_alpha_marts, demo_beta_raw …</text>
-    <text class="t-sub" x="56" y="528">cube_reader can read the _marts schemas only. dlt keeps a _raw_staging schema for merges.</text>
+    <text class="t-sub" x="56" y="508">Each tenant has its own set: &lt;tenant&gt;_bronze, &lt;tenant&gt;_silver, &lt;tenant&gt;_gold.</text>
+    <text class="t-sub" x="56" y="528">cube_reader reads _gold only. Technical: _bronze_staging (dlt), _audit (dbt).</text>
 
     <rect class="g-store2" x="40" y="570" width="620" height="92" rx="10"/>
     <text class="t-head" x="56" y="594">database dagster · owner dagster</text>
@@ -308,7 +304,7 @@
     <path class="e-flow" d="M272,242 V388" marker-end="url(#cf)"/>
     <text class="t-edge" x="280" y="291">dbt build</text>
 
-    <!-- Marts to Cube -->
+    <!-- Gold to Cube -->
     <path class="e-flow" d="M640,433 H770" marker-end="url(#cf)"/>
     <text class="t-edge" x="725" y="424" text-anchor="middle">cube_reader</text>
     <text class="t-edge" x="725" y="452" text-anchor="middle">read-only</text>
@@ -318,22 +314,22 @@
     <text x="786" y="354"><tspan class="t-title">cube</tspan><tspan class="t-sub" dx="8">semantic layer · Cube 1.6</tspan></text>
     <text class="t-sub" x="786" y="373">REST API · tenant from the signed token</text>
     <rect class="b-sem" x="786" y="386" width="136" height="66" rx="6"/>
-    <text class="t-title" x="798" y="407">invoices</text>
-    <text class="t-title" x="798" y="424">customers</text>
-    <text class="t-sub" x="798" y="442">cubes · private</text>
+    <text class="t-title" x="798" y="407">cubes</text>
+    <text class="t-sub" x="798" y="425">private</text>
+    <text class="t-sub" x="798" y="442">none yet</text>
     <rect class="b-sem" x="944" y="386" width="120" height="66" rx="6"/>
-    <text class="t-title" x="956" y="407">finance</text>
-    <text class="t-sub" x="956" y="425">view · public</text>
+    <text class="t-title" x="956" y="407">views</text>
+    <text class="t-sub" x="956" y="425">public · none yet</text>
     <path class="e-flow" d="M922,419 H944" marker-end="url(#cf)"/>
-    <text class="t-sub" x="786" y="474">measure invoiced_revenue (EUR)</text>
-    <text class="t-sub" x="786" y="492">sql_table: &lt;tenant&gt;_marts.fct_invoices</text>
+    <text class="t-sub" x="786" y="474">empty catalogue until Gold models exist</text>
+    <text class="t-sub" x="786" y="492">sql_table: &lt;tenant&gt;_gold.&lt;model&gt;</text>
 
     <!-- MCP and client -->
     <path class="e-flow" d="M925,502 V540" marker-end="url(#cf)"/>
     <text class="t-edge" x="935" y="526">REST + JWT</text>
     <rect class="g-serve" x="770" y="540" width="310" height="60" rx="12"/>
     <text x="786" y="564"><tspan class="t-title">mcp</tspan><tspan class="t-sub" dx="8">MCP server</tspan></text>
-    <text class="t-sub" x="786" y="584">tool get_metric · one tenant (MCP_TENANT)</text>
+    <text class="t-sub" x="786" y="584">tool get_metric · one tenant (MCP_TENANT) or none</text>
     <path class="e-flow" d="M925,600 V632" marker-end="url(#cf)"/>
     <text class="t-edge" x="935" y="621">MCP over HTTP</text>
     <rect class="b" x="770" y="632" width="310" height="52" rx="10"/>
@@ -357,33 +353,36 @@
     <thead><tr><th>Layer</th><th>Tool</th><th>Code</th><th>Runs in</th><th>Decision</th></tr></thead>
     <tbody>
       <tr><td>Storage</td><td>PostgreSQL 18.7</td><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/</code></a></td><td><code>postgres</code></td><td><a href="adr/0004-storage-postgres.md">ADR 0004</a></td></tr>
-      <tr><td>Ingestion</td><td>dlt 1.32</td><td><a href="../pipelines/src/plumber/sources/dummy.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a></td></tr>
-      <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a></td></tr>
+      <tr><td>Ingestion</td><td>dlt 1.32</td><td><a href="../pipelines/src/plumber/sources/contract.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a>, <a href="adr/0014-source-contract.md">0014</a></td></tr>
+      <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a>, <a href="adr/0012-medallion-schemas.md">0012</a></td></tr>
       <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a>, <a href="adr/0011-tenant-timezone-and-currency.md">0011</a></td></tr>
       <tr><td>Semantic layer</td><td>Cube 1.6.78</td><td><a href="../semantic/cube.js"><code>semantic/</code></a></td><td><code>cube</code></td><td><a href="adr/0009-semantic-layer-cube.md">ADR 0009</a></td></tr>
-      <tr><td>Serving</td><td>MCP Python SDK 2.3 (<code>MCPServer</code>)</td><td><a href="../serving/src/plumber_mcp/server.py"><code>serving/</code></a></td><td><code>mcp</code></td><td><a href="adr/0010-serving-mcp.md">ADR 0010</a></td></tr>
+      <tr><td>Serving</td><td>MCP Python SDK 2.3 (<code>MCPServer</code>)</td><td><a href="../serving/src/plumber_mcp/server.py"><code>serving/</code></a></td><td><code>mcp</code></td><td><a href="adr/0010-serving-mcp.md">ADR 0010</a>, <a href="adr/0015-test-isolation-and-empty-catalogue.md">0015</a></td></tr>
       <tr><td>Packaging</td><td>Docker Compose, just, uv 0.13, Python 3.12</td><td><a href="../compose.yaml"><code>compose.yaml</code></a>, <a href="../justfile"><code>justfile</code></a></td><td>host</td><td><a href="adr/0003-packaging-compose-just-uv.md">ADR 0003</a></td></tr>
-      <tr><td>Tenancy</td><td>one YAML file and one schema set per tenant</td><td><a href="../tenants/README.md"><code>tenants/</code></a></td><td>all</td><td><a href="adr/0005-multi-tenancy.md">ADR 0005</a></td></tr>
+      <tr><td>Tenancy</td><td>committed defaults + one private YAML file and one schema set per tenant</td><td><a href="../config/defaults.yaml"><code>config/</code></a>, <a href="../tenants/README.md"><code>tenants/</code></a></td><td>all</td><td><a href="adr/0005-multi-tenancy.md">ADR 0005</a>, <a href="adr/0013-tenant-defaults-and-onboarding.md">0013</a></td></tr>
     </tbody>
   </table>
   </div>
 
   <h3>One pipeline run, step by step</h3>
   <ol class="steps">
-    <li>A run of job <code>pipeline</code> is requested for one partition, say <code>demo_alpha</code>: from the UI,
+    <li>A run of job <code>pipeline</code> is requested for one partition (a tenant id): from the UI,
       from <code>just pipeline</code>, or by the tenant's <code>daily_pipeline_&lt;tenant&gt;</code> schedule. The webserver writes it to the run
       queue in the <code>dagster</code> database.</li>
     <li>The daemon takes it off the queue (at most 4 runs at a time) and asks <code>dagster-code</code> over gRPC to
       launch it. The run executes as a subprocess in <code>dagster-code</code>, the only long-running container that
       holds warehouse credentials.</li>
-    <li><code>ingest_dummy</code> reads <code>tenants/demo_alpha.yaml</code>, generates the dummy rows and runs a dlt
-      pipeline named <code>demo_alpha_dummy</code> into <code>demo_alpha_raw</code>, merging on primary keys.</li>
-    <li><code>dbt_models</code> runs <code>dbt build --vars '{"tenant": "demo_alpha"}'</code>: staging views, the
-      intermediate view, the mart tables, and every test, in dependency order. dbt grants <code>cube_reader</code>
-      read access to the marts.</li>
-    <li>Cube queries <code>demo_alpha_marts</code> directly when asked (there are no pre-aggregations to refresh).</li>
+    <li>Each <code>ingest_&lt;source&gt;</code> asset re-reads the tenant's file (merged over the defaults). If the
+      source is enabled, it runs a dlt pipeline named <code>&lt;tenant&gt;_&lt;source&gt;</code> into
+      <code>&lt;tenant&gt;_bronze</code>, merging on primary keys; otherwise it materialises nothing.</li>
+    <li><code>dbt_models</code> runs <code>dbt build --vars '{"tenant": "&lt;tenant&gt;"}'</code>: the Silver and Gold
+      tables and every test, in dependency order. dbt grants <code>cube_reader</code> read access to the tenant's Gold
+      schema only.</li>
+    <li>Cube queries <code>&lt;tenant&gt;_gold</code> directly when asked (there are no pre-aggregations to refresh).</li>
     <li>The MCP server answers <code>get_metric</code> by sending Cube a query with a short-lived token for its tenant.</li>
   </ol>
+  <p>Until a source module and dbt models exist (Phase 0), the code location has no assets, no
+  <code>pipeline</code> job and no schedules, and <code>just pipeline</code> reports there is nothing to run.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -483,7 +482,7 @@
     <rect class="n-dash" x="652" y="372" width="404" height="92" rx="8"/>
     <text class="t-head" x="666" y="395">One-off containers (Compose profiles)</text>
     <text class="t-sub" x="666" y="415">pipelines → postgres as plumber: just ingest, just dbt</text>
-    <text class="t-sub" x="666" y="434">smoke → every service: just smoke</text>
+    <text class="t-sub" x="666" y="434">just smoke: separate project plumber-smoke, no ports</text>
     <text class="t-sub" x="666" y="453">pipelines-test, mcp-test: just test (no other service)</text>
     <rect class="b" x="652" y="478" width="404" height="60" rx="8"/>
     <text class="t-head" x="666" y="501">Named volumes</text>
@@ -509,16 +508,19 @@
       <tr><td>all three Dagster services</td><td><code>postgres</code> / <code>dagster</code></td><td>5432</td><td>role <code>dagster</code></td><td>runs, event logs, schedules</td></tr>
       <tr><td>runs in <code>dagster-code</code>; <code>pipelines</code></td><td><code>postgres</code> / <code>warehouse</code></td><td>5432</td><td>role <code>plumber</code></td><td>dlt loads, dbt builds</td></tr>
       <tr><td><code>dagster-code</code> (<code>just pipeline</code>)</td><td><code>dagster-webserver</code></td><td>3000, GraphQL</td><td>none</td><td>submit runs and wait for them</td></tr>
-      <tr><td><code>cube</code></td><td><code>postgres</code> / <code>warehouse</code></td><td>5432</td><td>role <code>cube_reader</code></td><td>read <code>&lt;tenant&gt;_marts</code></td></tr>
-      <tr><td><code>mcp</code></td><td><code>cube</code></td><td>4000, HTTP</td><td>JWT for <code>MCP_TENANT</code>, 5 minutes</td><td><code>/meta</code> and <code>/load</code></td></tr>
-      <tr><td><code>smoke</code></td><td>every service</td><td>3000, 5432, 4000, 8000</td><td><code>plumber</code>; JWTs it signs</td><td>whole-stack checks</td></tr>
+      <tr><td><code>cube</code></td><td><code>postgres</code> / <code>warehouse</code></td><td>5432</td><td>role <code>cube_reader</code></td><td>read <code>&lt;tenant&gt;_gold</code></td></tr>
+      <tr><td><code>mcp</code></td><td><code>cube</code></td><td>4000, HTTP</td><td>JWT for <code>MCP_TENANT</code>, 5 minutes (no calls when no tenant is set)</td><td><code>/meta</code> and <code>/load</code></td></tr>
     </tbody>
   </table>
   </div>
   <p>Host ports come from <code>.env</code> (<code>DAGSTER_PORT</code>, <code>POSTGRES_PORT</code>,
   <code>CUBE_PORT</code>, <code>MCP_PORT</code>); the ports inside the containers never change. The
-  <code>tenants/</code> folder is mounted read-only into <code>dagster-code</code>, <code>cube</code>,
-  <code>pipelines</code> and <code>smoke</code>.</p>
+  tenants folder (<code>TENANTS_DIR</code>) is mounted read-only into <code>dagster-code</code>, <code>cube</code>
+  and <code>pipelines</code>.</p>
+  <p><code>just smoke</code> runs a second copy of these services as Compose project <code>plumber-smoke</code>,
+  on its own network (<code>plumber-smoke_default</code>) and volumes, with no published ports, plus three
+  test-only services (<code>cube-baseline</code>, <code>mcp-empty</code>, <code>mcp-unconfigured</code>) and the
+  <code>smoke</code> runner. It reaches every service by name inside that network and never this stack.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -536,22 +538,28 @@
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Service and profile</dt>
-      <dd>Each container is a service in <code>compose.yaml</code>. Six run all the time. Five more
-      (<code>pipelines</code>, <code>pipelines-test</code>, <code>mcp-test</code>, <code>smoke</code>,
-      <code>uv-lock</code>) sit in the <code>jobs</code>, <code>test</code> and <code>tools</code>
-      profiles, so <code>docker compose up</code> doesn't start them; <code>just</code> runs them on demand.</dd>
+      <dd>Each container is a service in <code>compose.yaml</code>. Six run all the time. Four more
+      (<code>pipelines</code>, <code>pipelines-test</code>, <code>mcp-test</code>, <code>uv-lock</code>) sit in the
+      <code>jobs</code>, <code>test</code> and <code>tools</code> profiles, so <code>docker compose up</code> doesn't
+      start them; <code>just</code> runs them on demand. The smoke test lives in an overlay,
+      <a href="../scripts/smoke/compose.smoke.yaml"><code>scripts/smoke/compose.smoke.yaml</code></a>, used only as
+      project <code>plumber-smoke</code> with its own env file.</dd>
       <dt>Images</dt>
-      <dd>Four images are built from the repo: <code>plumber-pipelines</code> (Dagster, dlt, dbt; targets
-      <code>runtime</code> and <code>test</code>), <code>plumber-cube</code>, <code>plumber-mcp</code> and
-      <code>plumber-smoke</code>. Code and models are baked in, so a change needs a rebuild:
-      <code>just up</code> always builds.</dd>
+      <dd>Three images are built for the stack: <code>plumber-pipelines</code> (Dagster, dlt, dbt; targets
+      <code>runtime</code>, <code>test</code> and <code>smoke</code>; only the last two contain the synthetic
+      fixtures), <code>plumber-cube</code> and <code>plumber-mcp</code>; the smoke runner has its own,
+      <code>plumber-smoke</code>. The smoke stack tags its images <code>:smoke</code>, never <code>:dev</code>. Code
+      and models are baked in, so a change needs a rebuild: <code>just up</code> always builds.</dd>
       <dt>Health checks and start order</dt>
       <dd>Every service has a health check, and dependants wait for <code>service_healthy</code>:
       postgres → dagster-code → webserver and daemon; postgres → cube → mcp. <code>just up</code>
       (<code>--wait</code>) returns only when the whole chain is healthy.</dd>
       <dt>Volumes and mounts</dt>
       <dd>Named volumes hold state (<code>pgdata</code>, <code>dagster_storage</code>); read-only bind mounts bring
-      in the tenant files and the Postgres init SQL.</dd>
+      in the tenant files and the Postgres init SQL. The smoke project's volumes are separate
+      (<code>plumber-smoke_*</code>) and labelled <code>org.plumber.smoke=true</code>. Before removing anything, <code>just smoke</code>
+      checks that every volume in that project, and any existing volume with one of its
+      expected names, carries both that label and the <code>plumber-smoke</code> project label.</dd>
       <dt>Interpolation</dt>
       <dd><code>${VAR:?message}</code> stops Compose with a message if <code>.env</code> lacks a required
       value; <code>${VAR:-default}</code> falls back to a default.</dd>
@@ -564,9 +572,11 @@
 <pre><code>just up              # build, start, wait until healthy (creates .env on first run)
 just ps              # status of every service
 just logs cube       # follow one service's logs (or all: just logs)
+just reload-tenants  # recreate only the Dagster services so they re-read the tenant files
 just test            # unit tests: pipelines and MCP server
+just smoke           # whole-stack test in a fresh, isolated project (cleans up after itself)
 just down            # stop; data is kept
-just nuke            # stop and DELETE all data volumes (asks first)</code></pre>
+just nuke            # stop and DELETE all data volumes (asks first; never needed for testing)</code></pre>
     <p class="where">Where: <a href="../compose.yaml"><code>compose.yaml</code></a>,
     <a href="../justfile"><code>justfile</code></a>, <a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a>,
     <a href="../serving/Dockerfile"><code>serving/Dockerfile</code></a>, <a href="../semantic/Dockerfile"><code>semantic/Dockerfile</code></a>.</p>
@@ -585,11 +595,12 @@ just nuke            # stop and DELETE all data volumes (asks first)</code></pre
       <dt>Roles</dt>
       <dd><code>postgres</code> is the superuser, for bootstrap and admin. <code>plumber</code> writes the
       warehouse (dlt and dbt). <code>dagster</code> owns the <code>dagster</code> database and can't connect to
-      the warehouse. <code>cube_reader</code> can connect to the warehouse and read <code>*_marts</code> only.</dd>
+      the warehouse. <code>cube_reader</code> can connect to the warehouse and read <code>&lt;tenant&gt;_gold</code> only.</dd>
       <dt>Schemas</dt>
-      <dd>Four per tenant, <code>&lt;tenant&gt;_raw</code>, <code>_staging</code>, <code>_intermediate</code>,
-      <code>_marts</code>, created by the pipeline as <code>plumber</code>. dlt adds
-      <code>&lt;tenant&gt;_raw_staging</code> for merges. Nothing lives in <code>public</code>.</dd>
+      <dd>Three layers per tenant (<a href="adr/0012-medallion-schemas.md">ADR 0012</a>):
+      <code>&lt;tenant&gt;_bronze</code>, <code>_silver</code>, <code>_gold</code>, created by the pipeline as
+      <code>plumber</code> on first use. dlt adds <code>&lt;tenant&gt;_bronze_staging</code> for merges and dbt may add
+      <code>&lt;tenant&gt;_audit</code> for tests. Nothing lives in <code>public</code>.</dd>
       <dt>Bootstrap</dt>
       <dd><a href="../infra/postgres/init/01-init.sql"><code>01-init.sql</code></a> creates the roles and databases.
       It runs <em>only</em> when the <code>pgdata</code> volume is empty, reading passwords from the environment
@@ -598,7 +609,7 @@ just nuke            # stop and DELETE all data volumes (asks first)</code></pre
     <h4>How to use it</h4>
 <pre><code>just psql                 # psql as postgres, database warehouse
 just psql dagster         # Dagster's database
-\dn demo_alpha_*          -- inside psql: one tenant's schemas</code></pre>
+\dn &lt;tenant&gt;_*          -- inside psql: one tenant's schemas</code></pre>
     <p class="where">More in <a href="#a-postgres">client access</a>. Where:
     <a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/init/01-init.sql</code></a>,
     the <code>postgres</code> service in <a href="../compose.yaml"><code>compose.yaml</code></a>.</p>
@@ -607,32 +618,36 @@ just psql dagster         # Dagster's database
   <!-- dlt -->
   <div class="card" id="t-dlt">
     <h3>dlt <small>1.32</small> <span class="tag orch">ingestion</span></h3>
-    <p>Extracts data from a source and loads it into <code>&lt;tenant&gt;_raw</code>. v0 has one
-    source, <code>dummy</code>, which generates the same fictional trades-business data every
-    time for a given seed.</p>
+    <p>Extracts data from a source and loads it into <code>&lt;tenant&gt;_bronze</code>. Sources plug in
+    through a small contract (<a href="adr/0014-source-contract.md">ADR 0014</a>); no source module ships
+    in Phase 0, so a tenant's <code>sources</code> block is empty until Phase 1. The tests use a synthetic
+    fixture source.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Source and resources</dt>
-      <dd>A source (<code>@dlt.source</code>) groups resources; each resource becomes a table.
-      <code>dummy_source</code> yields <code>customers</code>, <code>jobs</code> and <code>invoices</code>, each with a
-      primary key and explicit column types. <code>max_table_nesting=0</code> stops dlt from splitting
-      nested values into child tables.</dd>
+      <dd>A source (<code>@dlt.source</code>) groups resources; each resource becomes a table. In Plumber a
+      source module also declares a <code>SourceSpec</code>: its name, a typed settings model (unknown keys
+      refused; secrets only as environment variable names), its Bronze tables with primary keys, and a
+      <code>build</code> function returning the dlt source. The registry
+      (<code>BUILTIN_SOURCE_MODULES</code>) lists the modules; the CLI and Dagster need no per-source code.</dd>
       <dt>Pipeline</dt>
-      <dd><code>dlt.pipeline(pipeline_name="&lt;tenant&gt;_dummy", destination=postgres,
-      dataset_name="&lt;tenant&gt;_raw")</code>. A run extracts, normalises and loads one load package.
+      <dd><code>dlt.pipeline(pipeline_name="&lt;tenant&gt;_&lt;source&gt;", destination=postgres,
+      dataset_name="&lt;tenant&gt;_bronze")</code>. A run extracts, normalises and loads one load package.
       Credentials come from the <code>WAREHOUSE_*</code> environment variables.</dd>
       <dt>Write disposition: merge</dt>
-      <dd>Rows are upserted on the primary key through the <code>&lt;tenant&gt;_raw_staging</code> schema,
+      <dd>Rows are upserted on the primary key through the <code>&lt;tenant&gt;_bronze_staging</code> schema,
       so running a load twice never duplicates rows.</dd>
       <dt>Table names and state</dt>
-      <dd>Tables are named <code>&lt;source&gt;_&lt;table&gt;</code>, e.g. <code>demo_alpha_raw.dummy_invoices</code>.
-      dlt also keeps <code>_dlt_loads</code>, <code>_dlt_version</code> and <code>_dlt_pipeline_state</code> there.</dd>
+      <dd>Tables are named <code>&lt;source&gt;_&lt;table&gt;</code> in <code>&lt;tenant&gt;_bronze</code>; a source must
+      produce exactly the tables it declares. dlt also keeps <code>_dlt_loads</code>, <code>_dlt_version</code> and
+      <code>_dlt_pipeline_state</code> there.</dd>
     </dl>
     <h4>How to use it</h4>
-<pre><code>just ingest demo_alpha    # load one tenant, outside Dagster
-just ingest all           # every tenant</code></pre>
-    <p>Dagster's <code>ingest_dummy</code> asset calls the same <code>ingest_tenant()</code> function.</p>
-    <p class="where">Where: <a href="../pipelines/src/plumber/sources/dummy.py"><code>sources/dummy.py</code></a>,
+<pre><code>just ingest &lt;tenant&gt;      # load one tenant's enabled sources, outside Dagster
+just ingest all           # every tenant (nothing to do until a source is enabled)</code></pre>
+    <p>Dagster's <code>ingest_&lt;source&gt;</code> assets call the same <code>ingest_source()</code> function.</p>
+    <p class="where">Where: <a href="../pipelines/src/plumber/sources/contract.py"><code>sources/contract.py</code></a>,
+    <a href="../pipelines/src/plumber/sources/registry.py"><code>sources/registry.py</code></a>,
     <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a>, tenant settings in
     <a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a>.</p>
   </div>
@@ -640,8 +655,8 @@ just ingest all           # every tenant</code></pre>
   <!-- dbt -->
   <div class="card" id="t-dbt">
     <h3>dbt <small>dbt-core 1.12, dbt-postgres 1.11</small> <span class="tag orch">modelling</span></h3>
-    <p>Turns raw tables into tested models in three layers. Runs once per tenant, with the tenant
-    passed in as a variable.</p>
+    <p>Turns Bronze tables into tested Silver and Gold models. Runs once per tenant, with the tenant
+    passed in as a variable. Phase 0 ships no models, so a build is a no-op.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Project and profile</dt>
@@ -650,40 +665,38 @@ just ingest all           # every tenant</code></pre>
       environment; the password comes from <code>DBT_ENV_SECRET_WAREHOUSE_PASSWORD</code>, which dbt keeps
       out of its logs.</dd>
       <dt>Models, sources and refs</dt>
-      <dd>A model is a <code>select</code> statement. <code>{{ source('dummy', 'invoices') }}</code> points at a raw
-      table, <code>{{ ref('…') }}</code> at another model; together they form the dependency graph.</dd>
+      <dd>A model is a <code>select</code> statement. <code>{{ source('&lt;source&gt;', '&lt;table&gt;') }}</code> points
+      at a Bronze table, <code>{{ ref('…') }}</code> at another model; together they form the dependency graph.</dd>
       <dt>Layers</dt>
-      <dd>staging: one view per source table, rename and cast only (<code>stg_&lt;source&gt;__&lt;table&gt;</code>).
-      intermediate: views with joins and business logic (<code>int_&lt;entity&gt;_&lt;verb&gt;</code>).
-      marts: tables Cube reads (<code>fct_</code>, <code>dim_</code>).</dd>
+      <dd><code>models/bronze/&lt;source&gt;/</code>: source declarations only (dbt never writes Bronze).
+      <code>models/silver/</code>: cleaned, conformed entities (tables). <code>models/gold/</code>: metric-ready
+      tables Cube reads (<code>fct_</code>, <code>dim_</code>). A model anywhere else fails to compile.</dd>
       <dt>The tenant variable</dt>
       <dd>Every run gets <code>--vars '{"tenant": "&lt;id&gt;"}'</code>. The
       <a href="../transform/macros/generate_schema_name.sql"><code>generate_schema_name</code></a> macro validates
-      the id and turns <code>+schema: marts</code> into <code>&lt;tenant&gt;_marts</code>. Sources read
-      <code>{{ var('tenant') }}_raw</code>. Never hard-code a schema.</dd>
+      the id and the layer, and turns <code>+schema: gold</code> into <code>&lt;tenant&gt;_gold</code>. Sources read
+      <code>{{ var('tenant') }}_bronze</code>. Never hard-code a schema.</dd>
       <dt>Tests</dt>
       <dd>Generic data tests on keys and columns (<code>unique</code>, <code>not_null</code>,
-      <code>relationships</code>, <code>accepted_values</code>); four singular tests in
-      <a href="../transform/tests/"><code>transform/tests/</code></a> (gross equals net plus VAT; paid status
-      agrees with the payment date; each mart, <code>fct_invoices</code> and <code>dim_customers</code>,
-      reconciles to raw);
-      one unit test on the intermediate model. <code>dbt build</code> runs models and tests in dependency order
-      and skips what's downstream of a failure.</dd>
+      <code>relationships</code>, <code>accepted_values</code>) and singular tests in
+      <a href="../transform/tests/"><code>transform/tests/</code></a> (none yet; the synthetic fixtures include a
+      Gold-to-Bronze reconciliation). <code>dbt build</code> runs models and tests in dependency order and skips
+      what's downstream of a failure.</dd>
       <dt>Grants</dt>
-      <dd>Marts get <code>+grants: select: [cube_reader]</code>; the on-run-end hook
-      <a href="../transform/macros/grant_schema_usage.sql"><code>grant_schema_usage</code></a> lets
-      <code>cube_reader</code> use each <code>*_marts</code> schema.</dd>
+      <dd>Gold models get <code>+grants: select: [cube_reader]</code>; the on-run-end hook
+      <a href="../transform/macros/grant_gold_usage.sql"><code>grant_gold_usage</code></a> lets
+      <code>cube_reader</code> use the run's exact <code>&lt;tenant&gt;_gold</code> schema. Silver and Bronze get nothing.</dd>
       <dt>Manifest</dt>
       <dd>The image runs <code>dbt parse</code> at build time. Dagster reads the resulting
-      <code>manifest.json</code> and makes one asset per model.</dd>
+      <code>manifest.json</code> and makes one asset per model (none while the project has no models).</dd>
     </dl>
     <h4>How to use it</h4>
-<pre><code>just dbt demo_alpha                         # dbt build for one tenant
+<pre><code>just dbt &lt;tenant&gt;                         # dbt build for one tenant
 just dbt all                                # every tenant
-just dbt demo_alpha test --select marts     # any dbt command, tenant var set for you
-just dbt demo_alpha ls                      # list models and tests</code></pre>
+just dbt &lt;tenant&gt; test --select gold       # any dbt command, tenant var set for you
+just dbt &lt;tenant&gt; ls                      # list models and tests</code></pre>
     <p class="where">Where: <a href="../transform/dbt_project.yml"><code>transform/</code></a>; models in
-    <code>transform/models/{staging,intermediate,marts}/</code>; the wrapper is
+    <code>transform/models/{bronze,silver,gold}/</code>; the wrapper is
     <a href="../pipelines/src/plumber/transform.py"><code>transform.py</code></a>.</p>
   </div>
 
@@ -696,7 +709,8 @@ just dbt demo_alpha ls                      # list models and tests</code></pre>
     <dl class="concepts">
       <dt>Definitions and code location</dt>
       <dd><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a> builds one
-      <code>Definitions</code> object: assets, a job, a schedule and the dbt resource. <code>dagster-code</code>
+      <code>Definitions</code> object with <code>build_definitions()</code>: assets, a job, schedules and the dbt
+      resource, leaving out whatever has nothing to do. <code>dagster-code</code>
       serves it over gRPC on port 4266 as the code location <code>plumber</code>;
       <a href="../pipelines/workspace.yaml"><code>workspace.yaml</code></a> tells the webserver and daemon where to find it.</dd>
       <dt>Instance</dt>
@@ -704,16 +718,18 @@ just dbt demo_alpha ls                      # list models and tests</code></pre>
       storage (the <code>dagster</code> database), the run queue (at most 4 runs at once), the run launcher
       and log storage on the <code>dagster_storage</code> volume. Telemetry is off.</dd>
       <dt>Assets and lineage</dt>
-      <dd>An asset is a table Dagster knows how to produce. <code>ingest_dummy</code> is a multi-asset producing
-      <code>dummy/customers</code>, <code>dummy/jobs</code> and <code>dummy/invoices</code>, the same keys
-      dagster-dbt gives the dbt sources, so lineage runs from dlt into dbt without extra mapping.
-      <code>dbt_models</code> (<code>@dbt_assets</code>) makes one asset per model, grouped by layer.</dd>
+      <dd>An asset is a table Dagster knows how to produce. Each registered source gets a multi-asset,
+      <code>ingest_&lt;source&gt;</code>, producing <code>&lt;source&gt;/&lt;table&gt;</code> (group <code>bronze</code>), the
+      same keys dagster-dbt gives the dbt sources, so lineage runs from dlt into dbt without extra mapping.
+      <code>dbt_models</code> (<code>@dbt_assets</code>) makes one asset per model, grouped by layer
+      (<code>silver</code>, <code>gold</code>). In Phase 0 there are no sources or models, so no assets.</dd>
       <dt>Partitions</dt>
-      <dd>A <code>StaticPartitionsDefinition</code> built from the tenant files: each partition key is a tenant id.
-      Every asset is partitioned, so every run is for exactly one tenant. A new tenant file shows up
-      after the code location reloads.</dd>
+      <dd>A <code>StaticPartitionsDefinition</code> built from the tenant files: each partition key is a tenant id
+      (none when there are no tenants). Every asset is partitioned, so every run is for exactly one tenant. A
+      new tenant file shows up after <code>just reload-tenants</code> recreates the Dagster services.</dd>
       <dt>Job and schedule</dt>
-      <dd>Job <code>pipeline</code> selects all assets. Each tenant has its own schedule,
+      <dd>Job <code>pipeline</code> selects all assets; it exists only when there is at least one asset, and
+      <code>just pipeline</code> otherwise says there is nothing to run. Each tenant has its own schedule,
       <code>daily_pipeline_&lt;tenant&gt;</code>, at 06:00 in the tenant's <code>timezone</code>, asking for one
       run of that tenant's partition; all are stopped by default
       (<a href="adr/0011-tenant-timezone-and-currency.md">ADR 0011</a>).</dd>
@@ -724,7 +740,7 @@ just dbt demo_alpha ls                      # list models and tests</code></pre>
     </dl>
     <h4>How to use it</h4>
 <pre><code>just pipeline               # one run per tenant through the real queue; waits, prints run links
-just pipeline demo_alpha    # one tenant
+just pipeline &lt;tenant&gt;    # one tenant
 just logs dagster-code      # output of the runs themselves</code></pre>
     <p class="where">UI at <a href="http://localhost:3000">http://localhost:3000</a>; see
     <a href="#a-dagster">client access</a>. Where:
@@ -737,45 +753,44 @@ just logs dagster-code      # output of the runs themselves</code></pre>
   <!-- Cube -->
   <div class="card" id="t-cube">
     <h3>Cube <small>1.6.78</small> <span class="tag sem">semantic layer</span></h3>
-    <p>Defines metrics once, by name, over the marts, and answers queries about them over a REST
-    API. It is the only way data leaves the platform: new metrics go here, not in MCP code.</p>
+    <p>Defines metrics once, by name, over Gold, and answers queries about them over a REST
+    API. It is the only way data leaves the platform: new metrics go here, not in MCP code. Phase 0
+    ships no cubes or views: Cube runs normally and serves an empty catalogue.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Cubes: measures, dimensions, joins</dt>
-      <dd>A cube maps to a table (<code>sql_table</code>). Measures are aggregations
-      (<code>invoiced_revenue</code> = sum of <code>net_amount</code>); dimensions are attributes to group or filter
-      by (<code>status</code>, <code>job_type</code>, the time dimension <code>issued_date</code>); joins link cubes
-      (<code>invoices</code> → <code>customers</code>, many to one). Every measure has a description and a unit in
-      <code>meta.unit</code>.</dd>
+      <dd>A cube maps to a Gold table (<code>sql_table</code>). Measures are aggregations (e.g. a sum of a
+      column); dimensions are attributes to group or filter by, including one time dimension; joins link cubes.
+      Every measure has a description and a unit in <code>meta.unit</code>.</dd>
       <dt>Views</dt>
-      <dd>Cubes are private (<code>public: false</code>). The view <code>finance</code> is the public surface: it picks
-      members from both cubes, prefixing the customer ones (<code>finance.customers_segment</code>,
-      <code>finance.customers_county</code>).</dd>
+      <dd>Cubes are private (<code>public: false</code>). Views are the public surface: they pick members from
+      cubes (with <code>prefix: true</code>, joined members appear as <code>&lt;view&gt;.&lt;cube&gt;_&lt;member&gt;</code>).
+      With no views, <code>/meta</code> returns an empty list. The smoke test mounts a synthetic cube and view
+      (<a href="../scripts/smoke/fixtures/semantic/model/"><code>scripts/smoke/fixtures/semantic/model/</code></a>) in
+      its own stack only.</dd>
       <dt>Security context</dt>
       <dd>Every request carries a JWT. <code>checkAuth</code> in <a href="../semantic/cube.js"><code>cube.js</code></a>
       verifies it (HS256, signed with <code>CUBEJS_API_SECRET</code>) and requires a <code>tenant</code> claim that
-      is a valid id with a file in <code>tenants/</code>. Anything else gets 403. The token's payload becomes
-      the security context.</dd>
+      is a valid id with a file in the tenants folder. Anything else gets 403 (every token, when there are no
+      tenant files). The token's payload becomes the security context.</dd>
       <dt>Per-tenant compile, queue and cache</dt>
-      <dd><code>sql_table</code> uses <code>{COMPILE_CONTEXT.securityContext.tenant}_marts.fct_invoices</code>, so each
+      <dd><code>sql_table</code> uses <code>{COMPILE_CONTEXT.securityContext.tenant}_gold.&lt;model&gt;</code>, so each
       tenant gets its own compiled model (<code>contextToAppId</code>), its own query queue and cache
       (<code>contextToOrchestratorId</code>), and <code>queryRewrite</code> checks the tenant again on every query.</dd>
       <dt>REST API</dt>
       <dd><code>/cubejs-api/v1/meta</code> lists what you can query; <code>/cubejs-api/v1/load</code> runs a query
       written as JSON (measures, dimensions, time dimensions with granularity and date range, filters, order,
       limit). A slow query answers <code>{"error": "Continue wait"}</code>: ask again.</dd>
-      <dt>Not used in v0</dt>
+      <dt>Not used yet</dt>
       <dd>Pre-aggregations (so no Cube Store: cache and queue are in memory), the SQL API, and dev mode
       (off by default; see <a href="#a-cube">client access</a>).</dd>
     </dl>
     <h4>How to use it</h4>
-<pre><code>just metric demo_alpha            # invoiced revenue by month, through the REST API
-just metric demo_alpha quarter    # day, week, month, quarter or year
-just cube-token demo_alpha        # a 60-minute token for your own requests</code></pre>
+<pre><code>just metric &lt;tenant&gt;                          # list the tenant's metrics (none yet)
+just metric &lt;tenant&gt; &lt;view.measure&gt; quarter   # one metric: day, week, month, quarter or year
+just cube-token &lt;tenant&gt;                      # a 60-minute token for your own requests</code></pre>
     <p class="where">Where: <a href="../semantic/cube.js"><code>semantic/cube.js</code></a>,
-    <a href="../semantic/model/cubes/invoices.yml"><code>model/cubes/invoices.yml</code></a>,
-    <a href="../semantic/model/cubes/customers.yml"><code>customers.yml</code></a>,
-    <a href="../semantic/model/views/finance.yml"><code>model/views/finance.yml</code></a>,
+    <a href="../semantic/model/"><code>semantic/model/</code></a> (cubes and views; empty),
     <a href="../semantic/tools/token.js"><code>tools/token.js</code></a>,
     <a href="../semantic/tools/query.js"><code>tools/query.js</code></a>.</p>
   </div>
@@ -798,19 +813,22 @@ just cube-token demo_alpha        # a 60-minute token for your own requests</cod
       marked read-only and idempotent.</dd>
       <dt>Catalogue</dt>
       <dd>Metric and dimension names are checked against Cube's <code>/meta</code> (public views only; cached for
-      60 seconds) before any query runs. The tool's description, which lists the metrics, is read from Cube
-      when the server starts.</dd>
+      60 seconds, refreshed at once when a name is missing) before any query runs. The tool's description,
+      which lists the metrics, is read from Cube when the server starts. With an empty catalogue, a call returns
+      a tool error saying no metrics are defined yet.</dd>
       <dt>Tenant binding</dt>
       <dd>The server answers for one tenant, <code>MCP_TENANT</code>. Each request to Cube carries a fresh
-      5-minute token for that tenant. The tool has no tenant parameter.</dd>
+      5-minute token for that tenant. The tool has no tenant parameter. With <code>MCP_TENANT</code> empty (the
+      default) the server is healthy but unconfigured: it never calls Cube and every call says no tenant is
+      configured.</dd>
       <dt>Transport</dt>
       <dd>Streamable HTTP at <code>/mcp</code>, stateless (no session state between requests), plus
       <code>/health</code>. DNS-rebinding protection only accepts Host and Origin headers listed in
-      <code>MCP_ALLOWED_HOSTS</code> (<code>localhost</code>, <code>127.0.0.1</code>, and <code>mcp</code> for the smoke test).</dd>
+      <code>MCP_ALLOWED_HOSTS</code> (<code>localhost</code>, <code>127.0.0.1</code>, and <code>mcp</code> on the Compose network).</dd>
     </dl>
     <h4>How to use it</h4>
-<pre><code>just mcp-check              # a real MCP client in the container asks for the metric
-just mcp-check month        # by month instead of quarter</code></pre>
+<pre><code>just mcp-check              # a real MCP client in the container asks for the first metric
+just mcp-check month        # by month instead of quarter (with no metrics: checks the explanation)</code></pre>
     <p class="where">Connecting a client: <a href="#a-mcp">client access</a>. Where:
     <a href="../serving/src/plumber_mcp/server.py"><code>server.py</code></a>,
     <a href="../serving/src/plumber_mcp/cube.py"><code>cube.py</code></a>,
@@ -845,7 +863,7 @@ just mcp-check month        # by month instead of quarter</code></pre>
   <table>
     <thead><tr><th>Role</th><th>Password in <code>.env</code></th><th>Can</th><th>Use it when</th></tr></thead>
     <tbody>
-      <tr><td><code>cube_reader</code></td><td><code>CUBE_DB_PASSWORD</code></td><td>connect to <code>warehouse</code>; read <code>*_marts</code> only</td><td>browsing modelled data safely</td></tr>
+      <tr><td><code>cube_reader</code></td><td><code>CUBE_DB_PASSWORD</code></td><td>connect to <code>warehouse</code>; read <code>&lt;tenant&gt;_gold</code> only</td><td>browsing modelled data safely</td></tr>
       <tr><td><code>plumber</code></td><td><code>PLUMBER_DB_PASSWORD</code></td><td>read and write everything in <code>warehouse</code></td><td>debugging loads and models (it can change data)</td></tr>
       <tr><td><code>dagster</code></td><td><code>DAGSTER_DB_PASSWORD</code></td><td>the <code>dagster</code> database only</td><td>rarely; Dagster manages it</td></tr>
       <tr><td><code>postgres</code></td><td><code>POSTGRES_PASSWORD</code></td><td>everything</td><td>admin only</td></tr>
@@ -855,13 +873,14 @@ just mcp-check month        # by month instead of quarter</code></pre>
 <pre><code>psql "host=127.0.0.1 port=5432 dbname=warehouse user=cube_reader"    # prompts for the password
 
 -- a tenant's schemas
-\dn demo_alpha_*
--- the metric's source table
-select invoice_status, sum(net_amount) from demo_alpha_marts.fct_invoices group by 1;
+\dn &lt;tenant&gt;_*
+-- the tables Cube can read
+\dt &lt;tenant&gt;_gold.*
 -- dlt's load history (as plumber or postgres)
-select load_id, status, inserted_at from demo_alpha_raw._dlt_loads order by inserted_at desc limit 5;</code></pre>
-  <p>Checked: as <code>cube_reader</code>, reading <code>demo_alpha_raw</code> fails with "permission denied" and
-  connecting to the <code>dagster</code> database is refused.</p>
+select load_id, status, inserted_at from &lt;tenant&gt;_bronze._dlt_loads order by inserted_at desc limit 5;</code></pre>
+  <p>Checked by <code>just smoke</code> with real queries: as <code>cube_reader</code>, reading
+  <code>&lt;tenant&gt;_bronze</code>, <code>&lt;tenant&gt;_bronze_staging</code> or <code>&lt;tenant&gt;_silver</code> fails with
+  "permission denied", and the <code>dagster</code> role can't connect to the warehouse.</p>
   <div class="note">Direct SQL is for development. Apps and AI clients should get figures through Cube, so
   every consumer sees the same metric definitions.</div>
 
@@ -869,44 +888,36 @@ select load_id, status, inserted_at from demo_alpha_raw._dlt_loads order by inse
   <p>Base URL <code>http://localhost:4000/cubejs-api/v1</code>. Each request needs an <code>Authorization</code>
   header holding a token (a <code>Bearer </code> prefix also works). <code>just cube-token &lt;tenant&gt;</code>
   prints a 60-minute token signed with <code>CUBE_API_SECRET</code>. A missing, badly signed or expired token,
-  or one whose tenant isn't in <code>tenants/</code>, gets 403.</p>
+  or one whose tenant has no file in the tenants folder, gets 403.</p>
   <h4>From PowerShell</h4>
-<pre><code>$token = (just cube-token demo_alpha | Out-String).Trim()
+<pre><code>$token = (just cube-token &lt;tenant&gt; | Out-String).Trim()
 
-# What can I ask for?
+# What can I ask for? (an empty list until views exist)
 (Invoke-RestMethod http://localhost:4000/cubejs-api/v1/meta -Headers @{ Authorization = $token }).cubes
 
-# Invoiced revenue by quarter for the first half of 2026
+# One measure by quarter for the first half of 2026
 $body = @{ query = @{
-  measures       = @('finance.invoiced_revenue')
-  timeDimensions = @(@{ dimension = 'finance.issued_date'; granularity = 'quarter'; dateRange = @('2026-01-01', '2026-06-30') })
+  measures       = @('&lt;view&gt;.&lt;measure&gt;')
+  timeDimensions = @(@{ dimension = '&lt;view&gt;.&lt;time dimension&gt;'; granularity = 'quarter'; dateRange = @('2026-01-01', '2026-06-30') })
 } } | ConvertTo-Json -Depth 6
 (Invoke-RestMethod -Method Post http://localhost:4000/cubejs-api/v1/load -Headers @{ Authorization = $token } `
   -ContentType 'application/json' -Body $body).data</code></pre>
   <p>If the answer is <code>error: Continue wait</code>, send the same request again.</p>
   <h4>What you can query</h4>
-  <table>
-    <thead><tr><th>Member</th><th>Kind</th><th>Notes</th></tr></thead>
-    <tbody>
-      <tr><td><code>finance.invoiced_revenue</code></td><td>measure</td><td>sum of invoice net amounts, EUR, by issue date</td></tr>
-      <tr><td><code>finance.issued_date</code></td><td>time dimension</td><td>use in <code>timeDimensions</code> with <code>granularity</code> and <code>dateRange</code></td></tr>
-      <tr><td><code>finance.status</code></td><td>dimension</td><td>sent, paid or overdue</td></tr>
-      <tr><td><code>finance.job_type</code></td><td>dimension</td><td>e.g. boiler_service, rewire</td></tr>
-      <tr><td><code>finance.customers_segment</code></td><td>dimension</td><td>residential or commercial</td></tr>
-      <tr><td><code>finance.customers_county</code></td><td>dimension</td><td>customer's county</td></tr>
-    </tbody>
-  </table>
+  <p>Nothing yet: Phase 0 ships no cubes or views, so <code>/meta</code> returns an empty list for every
+  valid tenant. Metrics arrive with the Gold models of Phase 3; <code>just metric &lt;tenant&gt;</code> lists
+  them.</p>
   <div class="note warn"><b>Playground.</b> Setting <code>CUBE_DEV_MODE=true</code> in <code>.env</code> and running
   <code>just up</code> serves Cube's Playground at <a href="http://localhost:4000">http://localhost:4000</a>, for working
   on the model. The Playground's default token has no tenant, so it first shows "The token has no valid
-  tenant". Click <b>Add Security Context</b>, enter <code>{ "tenant": "demo_alpha" }</code> on the JSON tab and
-  save; edit it the same way to switch tenant. The <code>finance</code> view then queries normally.
+  tenant". Click <b>Add Security Context</b>, enter <code>{ "tenant": "&lt;tenant id&gt;" }</code> on the JSON tab and
+  save; edit it the same way to switch tenant. The views then query normally.
   <br><b>Switch it off afterwards.</b> In dev mode, Cube's <code>/playground/token</code> endpoint signs a token
   for any security context without asking who you are, so anything that can reach port 4000 can read any
   tenant, through the private cubes as well as the view. <code>/playground/files</code> also serves the model
   source. The port is bound to <code>127.0.0.1</code>, so this stays on your machine, but never turn dev mode on
   where others can reach Cube.</div>
-  <p>Cube's SQL API, which lets BI tools connect as if Cube were Postgres, is off in v0.</p>
+  <p>Cube's SQL API, which lets BI tools connect as if Cube were Postgres, is off.</p>
 
   <h3 id="a-dagster">Dagster</h3>
   <p>Open <a href="http://localhost:3000">http://localhost:3000</a>. There is no login; the port is only
@@ -916,11 +927,11 @@ $body = @{ query = @{
     <tbody>
       <tr><td>Overview</td><td>timeline of recent runs</td></tr>
       <tr><td>Runs</td><td>every run, with per-step logs and the dlt and dbt output</td></tr>
-      <tr><td>Catalog</td><td>the assets (<code>dummy/*</code> and one per dbt model) and which tenant partitions are materialised</td></tr>
-      <tr><td>Lineage</td><td>the graph from <code>dummy/*</code> through staging and intermediate to the marts</td></tr>
-      <tr><td>Jobs</td><td>job <code>pipeline</code>; launch it for one tenant (partition) or several (a backfill)</td></tr>
+      <tr><td>Catalog</td><td>the assets (<code>&lt;source&gt;/*</code> and one per dbt model) and which tenant partitions are materialised; empty in Phase 0</td></tr>
+      <tr><td>Lineage</td><td>the graph from Bronze (<code>&lt;source&gt;/*</code>) through Silver to Gold</td></tr>
+      <tr><td>Jobs</td><td>job <code>pipeline</code> (once any asset exists); launch it for one tenant (partition) or several (a backfill)</td></tr>
       <tr><td>Automation</td><td>one schedule per tenant, <code>daily_pipeline_&lt;tenant&gt;</code>; each off until you turn it on</td></tr>
-      <tr><td>Deployment</td><td>code location <code>plumber</code> (reload it here after adding a tenant) and daemon health</td></tr>
+      <tr><td>Deployment</td><td>code location <code>plumber</code> (after adding or removing a tenant, run <code>just reload-tenants</code>) and daemon health</td></tr>
     </tbody>
   </table>
   <p>From the command line, <code>just pipeline</code> submits one run per tenant through the GraphQL API,
@@ -933,14 +944,15 @@ $body = @{ query = @{
   <h3 id="a-mcp">MCP</h3>
   <p>The endpoint is <code>http://localhost:8000/mcp</code> (streamable HTTP). To add it to Claude Code:</p>
 <pre><code>claude mcp add --transport http plumber http://localhost:8000/mcp</code></pre>
-  <p>Then ask, for example, "What was invoiced revenue by quarter in 2026?". The client sees one tool,
-  <code>get_metric</code>, and the answer always belongs to <code>MCP_TENANT</code> (<code>demo_alpha</code> by default).
+  <p>The client sees one tool, <code>get_metric</code>, and the answer always belongs to <code>MCP_TENANT</code>
+  (empty by default: the server then explains that no tenant is configured; with a tenant but no metrics yet,
+  it says no metrics are defined).
   To serve another tenant, change <code>MCP_TENANT</code> in <code>.env</code> and run <code>just up</code>; one
   server serves one tenant. <code>just mcp-check</code> runs a real MCP client against the server from inside
   its container.</p>
   <p>Requests must use <code>localhost</code> or <code>127.0.0.1</code>: other Host or Origin headers are refused,
-  which stops web pages from reaching the server through DNS rebinding. There is no client authentication
-  in v0.</p>
+  which stops web pages from reaching the server through DNS rebinding (checked by <code>just smoke</code>).
+  There is no client authentication yet.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -958,10 +970,12 @@ $body = @{ query = @{
     <li><span class="n">3</span><div><b>Tool config files</b>, baked into the images, read their values from
       that environment: <code>dagster.yaml</code>, <code>workspace.yaml</code>, <code>dbt_project.yml</code>,
       <code>profiles.yml</code>, <code>cube.js</code>.</div></li>
-    <li><span class="n">4</span><div><b>Tenant files</b>, <code>tenants/&lt;id&gt;.yaml</code>, mounted read-only and
-      read at run time by the pipelines and by Cube.</div></li>
-    <li><span class="n">5</span><div><b>Code and models</b>: the dlt source, dbt models, Cube data model and
-      MCP tool.</div></li>
+    <li><span class="n">4</span><div><b>Tenant files</b>: committed defaults
+      (<a href="../config/defaults.yaml"><code>config/defaults.yaml</code></a>, baked into the pipelines image) and one
+      private <code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> per tenant, mounted read-only and read at run time by the
+      pipelines and by Cube.</div></li>
+    <li><span class="n">5</span><div><b>Code and models</b>: source modules, dbt models, Cube data model and
+      MCP tool (no sources, models or views yet).</div></li>
   </ol>
 
   <h3 id="c-env">.env variables</h3>
@@ -972,21 +986,23 @@ $body = @{ query = @{
     <thead><tr><th>Variable</th><th>Default</th><th>Passed to</th><th>Used for</th></tr></thead>
     <tbody>
       <tr><td><code>POSTGRES_PASSWORD</code></td><td>dev value</td><td><code>postgres</code></td><td>superuser password</td></tr>
-      <tr><td><code>PLUMBER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>dagster-code</code>, <code>pipelines</code>, <code>smoke</code></td><td>role <code>plumber</code>; becomes <code>WAREHOUSE_PASSWORD</code> and <code>DBT_ENV_SECRET_WAREHOUSE_PASSWORD</code></td></tr>
+      <tr><td><code>PLUMBER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>dagster-code</code>, <code>pipelines</code></td><td>role <code>plumber</code>; becomes <code>WAREHOUSE_PASSWORD</code> and <code>DBT_ENV_SECRET_WAREHOUSE_PASSWORD</code></td></tr>
       <tr><td><code>DAGSTER_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), all three Dagster services</td><td>role <code>dagster</code>; becomes <code>DAGSTER_PG_PASSWORD</code>, read by <code>dagster.yaml</code></td></tr>
       <tr><td><code>CUBE_DB_PASSWORD</code></td><td>dev value</td><td><code>postgres</code> (init), <code>cube</code></td><td>role <code>cube_reader</code>; becomes <code>CUBEJS_DB_PASS</code></td></tr>
-      <tr><td><code>CUBE_API_SECRET</code></td><td>dev value (32+ characters)</td><td><code>cube</code>, <code>mcp</code>, <code>smoke</code></td><td>signs and verifies Cube tokens; whoever has it can query any tenant</td></tr>
+      <tr><td><code>CUBE_API_SECRET</code></td><td>dev value (32+ characters)</td><td><code>cube</code>, <code>mcp</code></td><td>signs and verifies Cube tokens; whoever has it can query any tenant</td></tr>
       <tr><td><code>CUBE_DEV_MODE</code></td><td><code>false</code></td><td><code>cube</code></td><td><code>true</code> turns on the Playground; it also lets any local client mint a token for any tenant and see private cubes</td></tr>
-      <tr><td><code>MCP_TENANT</code></td><td><code>demo_alpha</code></td><td><code>mcp</code>, <code>smoke</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>)</td></tr>
-      <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code></td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>smoke</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder for real clients</td></tr>
+      <tr><td><code>MCP_TENANT</code></td><td>empty</td><td><code>mcp</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>); empty = unconfigured</td></tr>
+      <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code> (no tenant files)</td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder outside the repo</td></tr>
       <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>
       <tr><td><code>DAGSTER_PORT</code></td><td><code>3000</code></td><td>port mapping, <code>dagster-code</code></td><td>host port for the UI; also the run links <code>just pipeline</code> prints</td></tr>
       <tr><td><code>CUBE_PORT</code></td><td><code>4000</code></td><td>port mapping</td><td>host port for Cube's REST API</td></tr>
       <tr><td><code>MCP_PORT</code></td><td><code>8000</code></td><td>port mapping</td><td>host port for the MCP endpoint (the server always listens on 8000 inside its container)</td></tr>
-      <tr><td><code>SMOKE_PIPELINE_TIMEOUT</code></td><td><code>900</code></td><td><code>smoke</code></td><td>seconds each pipeline run may take before <code>just smoke</code> fails</td></tr>
     </tbody>
   </table>
   </div>
+  <p><code>just smoke</code> never reads <code>.env</code>: its stack uses the throwaway values in
+  <a href="../scripts/smoke/smoke.env"><code>scripts/smoke/smoke.env</code></a>. Set <code>SMOKE_PIPELINE_TIMEOUT</code>
+  (seconds per pipeline round, default 900) in your shell to give a slow machine more time.</p>
   <div class="note warn">Role passwords are set when Postgres first starts. Changing <code>PLUMBER_DB_PASSWORD</code>,
   <code>DAGSTER_DB_PASSWORD</code> or <code>CUBE_DB_PASSWORD</code> later also needs
   <code>ALTER ROLE &lt;role&gt; PASSWORD '…'</code> in <code>just psql</code>, or a fresh volume
@@ -1002,9 +1018,10 @@ $body = @{ query = @{
       <tr><td><code>WAREHOUSE_HOST</code>, <code>_PORT</code>, <code>_DB</code>, <code>_USER</code></td><td><code>postgres</code>, 5432, <code>warehouse</code>, <code>plumber</code></td><td><code>x-warehouse-env</code> in <a href="../compose.yaml"><code>compose.yaml</code></a> (dlt and dbt)</td></tr>
       <tr><td><code>CUBEJS_DB_*</code></td><td>Postgres <code>warehouse</code> as <code>cube_reader</code></td><td><code>cube</code> service</td></tr>
       <tr><td><code>CUBEJS_CACHE_AND_QUEUE_DRIVER</code></td><td><code>memory</code> (no Cube Store)</td><td><code>cube</code> service</td></tr>
-      <tr><td><code>CUBE_API_URL</code></td><td><code>http://cube:4000/cubejs-api/v1</code></td><td><code>mcp</code> and <code>smoke</code> services</td></tr>
+      <tr><td><code>CUBE_API_URL</code></td><td><code>http://cube:4000/cubejs-api/v1</code></td><td><code>mcp</code> service</td></tr>
       <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td><code>localhost:*,127.0.0.1:*,mcp:*</code></td><td><code>mcp</code> service</td></tr>
       <tr><td><code>PLUMBER_TENANTS_DIR</code></td><td><code>/opt/plumber/tenants</code> (Cube: <code>/cube/tenants</code>)</td><td>services that read tenant files</td></tr>
+      <tr><td><code>PLUMBER_DEFAULTS_FILE</code></td><td><code>/opt/plumber/config/defaults.yaml</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
       <tr><td><code>DAGSTER_WEBSERVER_HOST</code>, <code>_PORT</code></td><td><code>dagster-webserver</code>, 3000</td><td><code>dagster-code</code> (for <code>just pipeline</code>)</td></tr>
       <tr><td><code>DAGSTER_HOME</code>, <code>DBT_PROJECT_DIR</code>, <code>DBT_PROFILES_DIR</code></td><td><code>/opt/dagster/home</code>, <code>/opt/plumber/transform</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
       <tr><td>Telemetry</td><td>off for dlt, dbt, Dagster and Cube</td><td>Dockerfile, <code>dagster.yaml</code>, <code>dbt_project.yml</code>, <code>cube</code> service</td></tr>
@@ -1021,38 +1038,40 @@ $body = @{ query = @{
       <tr><td><a href="../justfile"><code>justfile</code></a></td><td>just</td><td>task names; creating and topping up <code>.env</code></td></tr>
       <tr><td><a href="../.env.example"><code>.env.example</code></a></td><td>you, <code>just up</code></td><td>every variable, with safe development values</td></tr>
       <tr><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/init/01-init.sql</code></a></td><td>Postgres, first start only</td><td>roles, databases, the first grants</td></tr>
-      <tr><td><a href="../tenants/demo_alpha.yaml"><code>tenants/&lt;id&gt;.yaml</code></a></td><td>pipelines, Dagster, Cube</td><td>which tenants exist, their sources and settings (<a href="../tenants/README.md">format</a>)</td></tr>
+      <tr><td><a href="../config/defaults.yaml"><code>config/defaults.yaml</code></a></td><td>pipelines, Dagster</td><td>platform defaults every tenant inherits</td></tr>
+      <tr><td><a href="../config/tenant.template.yaml"><code>config/tenant.template.yaml</code></a></td><td>you</td><td>blank tenant file to copy into <code>TENANTS_DIR</code></td></tr>
+      <tr><td><code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> (private)</td><td>pipelines, Dagster, Cube</td><td>which tenants exist, their overrides and sources (<a href="../tenants/README.md">format</a>)</td></tr>
       <tr><td><a href="../pipelines/dagster.yaml"><code>pipelines/dagster.yaml</code></a></td><td>Dagster (all three services)</td><td>storage, run queue, run launcher, logs, telemetry</td></tr>
       <tr><td><a href="../pipelines/workspace.yaml"><code>pipelines/workspace.yaml</code></a></td><td>webserver, daemon</td><td>where the code location is (<code>dagster-code:4266</code>)</td></tr>
       <tr><td><a href="../pipelines/src/plumber/definitions.py"><code>pipelines/src/plumber/definitions.py</code></a></td><td>dagster-code</td><td>assets, partitions, job, schedule (time and timezone)</td></tr>
-      <tr><td><a href="../pipelines/src/plumber/tenants.py"><code>pipelines/src/plumber/tenants.py</code></a></td><td>pipelines</td><td>tenant file schema and validation</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/tenants.py"><code>pipelines/src/plumber/tenants.py</code></a></td><td>pipelines</td><td>tenant and defaults schema, merge, validation</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/sources/registry.py"><code>pipelines/src/plumber/sources/registry.py</code></a></td><td>pipelines</td><td>which source modules are registered (none yet)</td></tr>
       <tr><td><a href="../pipelines/pyproject.toml"><code>pipelines/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for dlt, dbt and Dagster</td></tr>
-      <tr><td><a href="../transform/dbt_project.yml"><code>transform/dbt_project.yml</code></a></td><td>dbt</td><td>layers, materialisations, grants, hooks</td></tr>
+      <tr><td><a href="../transform/dbt_project.yml"><code>transform/dbt_project.yml</code></a></td><td>dbt</td><td>layers (Silver, Gold), materialisations, grants, hooks</td></tr>
       <tr><td><a href="../transform/profiles.yml"><code>transform/profiles.yml</code></a></td><td>dbt</td><td>warehouse connection, from environment variables</td></tr>
-      <tr><td><a href="../transform/macros/generate_schema_name.sql"><code>transform/macros/generate_schema_name.sql</code></a></td><td>dbt</td><td><code>&lt;tenant&gt;_&lt;layer&gt;</code> schema names; tenant validation</td></tr>
+      <tr><td><a href="../transform/macros/generate_schema_name.sql"><code>transform/macros/generate_schema_name.sql</code></a></td><td>dbt</td><td><code>&lt;tenant&gt;_&lt;layer&gt;</code> schema names; tenant and layer validation</td></tr>
       <tr><td><a href="../semantic/cube.js"><code>semantic/cube.js</code></a></td><td>Cube</td><td>token check, tenant to model, queue and cache</td></tr>
-      <tr><td><a href="../semantic/model/cubes/invoices.yml"><code>semantic/model/</code></a></td><td>Cube</td><td>cubes, measures, dimensions, joins, views</td></tr>
+      <tr><td><a href="../semantic/model/"><code>semantic/model/</code></a></td><td>Cube</td><td>cubes, measures, dimensions, joins, views (empty in Phase 0)</td></tr>
       <tr><td><a href="../serving/src/plumber_mcp/config.py"><code>serving/src/plumber_mcp/config.py</code></a></td><td>mcp</td><td>reads and validates the MCP server's environment</td></tr>
       <tr><td><a href="../serving/pyproject.toml"><code>serving/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for the MCP server</td></tr>
+      <tr><td><a href="../scripts/smoke/compose.smoke.yaml"><code>scripts/smoke/compose.smoke.yaml</code></a>, <a href="../scripts/smoke/smoke.env"><code>smoke.env</code></a></td><td>Docker Compose (<code>just smoke</code>)</td><td>the isolated smoke project and its throwaway settings</td></tr>
     </tbody>
   </table>
   </div>
 
   <h3 id="c-tenant">Tenants</h3>
-  <p>A tenant is one YAML file, named after its id:</p>
-<pre><code>id: demo_alpha              # ^[a-z][a-z0-9_]{1,30}$, not starting with pg_; must match the file name
-name: Demo Alpha (fictional)
-timezone: Europe/Dublin     # IANA name; the tenant's daily schedule runs at 06:00 here
-currency: EUR               # default EUR; only EUR is accepted for now (ADR 0011)
-sources:
-  dummy:                    # fake data for a fictional trades business
-    seed: 1                 # same seed, same data
-    customers: 60
-    start_date: 2025-01-01
-    end_date: 2026-10-31</code></pre>
-  <p>Unknown keys are rejected; <code>just tenants</code> validates every file. Only <code>demo_*.yaml</code> files
-  belong in this public repo; real client configs live elsewhere, with <code>TENANTS_DIR</code> pointing at them.
-  Secrets never go in tenant files.</p>
+  <p>A tenant is one private YAML file, named after its id, in the folder <code>TENANTS_DIR</code> points at
+  (outside this repo). It holds only what differs from <code>config/defaults.yaml</code>
+  (<a href="adr/0013-tenant-defaults-and-onboarding.md">ADR 0013</a>):</p>
+<pre><code>id: your_tenant_id          # ^[a-z][a-z0-9_]{1,30}$, not starting with pg_; must match the file name
+name: Your tenant name
+timezone: Europe/Dublin     # optional; IANA name; the tenant's daily schedule runs at 06:00 here
+currency: EUR               # optional; only EUR is accepted for now (ADR 0011)
+sources: {}                 # registered source name -> settings; empty = load nothing</code></pre>
+  <p>Precedence: built-in defaults &lt; <code>config/defaults.yaml</code> &lt; the tenant file; mappings merge key by
+  key, lists and scalars replace. Unknown keys and unregistered sources are rejected, and errors never repeat a
+  value; <code>just tenants</code> validates every file. No tenant file belongs in this public repo. Secrets never
+  go in tenant files: a source setting that needs one names an environment variable.</p>
   <h4>How the tenant id travels through the stack</h4>
   <p>The id becomes part of SQL identifiers, so the same rule is checked at every boundary.</p>
   <div class="table-scroll">
@@ -1061,9 +1080,9 @@ sources:
     <tbody>
       <tr><td>Config</td><td><a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a></td><td>file loaded and validated; file name must equal the id</td></tr>
       <tr><td>Orchestration</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a></td><td>the id is a Dagster partition key</td></tr>
-      <tr><td>Ingestion</td><td><a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td>dlt dataset <code>&lt;id&gt;_raw</code>, pipeline <code>&lt;id&gt;_dummy</code></td></tr>
-      <tr><td>Modelling</td><td><a href="../transform/macros/generate_schema_name.sql"><code>generate_schema_name.sql</code></a></td><td>dbt var <code>tenant</code>, checked again, becomes <code>&lt;id&gt;_staging</code>, <code>_intermediate</code>, <code>_marts</code></td></tr>
-      <tr><td>Semantic layer</td><td><a href="../semantic/cube.js"><code>cube.js</code></a>, <a href="../semantic/model/cubes/invoices.yml"><code>invoices.yml</code></a></td><td>JWT claim <code>tenant</code>, checked again (and must have a file), picks <code>&lt;id&gt;_marts</code></td></tr>
+      <tr><td>Ingestion</td><td><a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td>dlt dataset <code>&lt;id&gt;_bronze</code>, pipeline <code>&lt;id&gt;_&lt;source&gt;</code></td></tr>
+      <tr><td>Modelling</td><td><a href="../transform/macros/generate_schema_name.sql"><code>generate_schema_name.sql</code></a></td><td>dbt var <code>tenant</code>, checked again, becomes <code>&lt;id&gt;_silver</code>, <code>_gold</code></td></tr>
+      <tr><td>Semantic layer</td><td><a href="../semantic/cube.js"><code>cube.js</code></a>, cube <code>sql_table</code></td><td>JWT claim <code>tenant</code>, checked again (and must have a file), picks <code>&lt;id&gt;_gold</code></td></tr>
       <tr><td>Serving</td><td><a href="../serving/src/plumber_mcp/config.py"><code>config.py</code></a></td><td><code>MCP_TENANT</code>, checked again, goes into every Cube token</td></tr>
     </tbody>
   </table>
@@ -1072,28 +1091,32 @@ sources:
   <h3 id="c-changes">Common changes</h3>
   <h4>Add a tenant</h4>
   <ol class="steps">
-    <li>Create <code>&lt;id&gt;.yaml</code> in the tenants folder (in this repo only for <code>demo_*</code> tenants) and run <code>just tenants</code>.</li>
-    <li>Reload the <code>plumber</code> code location (Dagster UI → Deployment) so the new partition appears. Not yet exercised in v0.</li>
-    <li><code>just pipeline &lt;id&gt;</code>. Cube accepts the tenant as soon as the file exists.</li>
+    <li>Copy <a href="../config/tenant.template.yaml"><code>config/tenant.template.yaml</code></a> to
+      <code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> (a private folder, never this repo), edit it, and run <code>just tenants</code>.</li>
+    <li><code>just reload-tenants</code>, between runs, so the new partition and schedule appear (it recreates only the
+      three Dagster services; <code>just up</code> doesn't notice changed files, and is needed only when
+      <code>TENANTS_DIR</code> itself changes). Do the same after removing a file or changing <code>timezone</code>.
+      Cube accepts the tenant as soon as the file exists.</li>
+    <li><code>just pipeline &lt;id&gt;</code> once a source is enabled or models exist; until then there is nothing to run.</li>
     <li>To serve it over MCP, set <code>MCP_TENANT=&lt;id&gt;</code> and <code>just up</code>.</li>
   </ol>
   <h4>Add a metric</h4>
   <ol class="steps">
-    <li>Add a measure to a cube in <a href="../semantic/model/cubes/invoices.yml"><code>semantic/model/cubes/</code></a>,
-      with a <code>description</code> and <code>meta.unit</code>. If it needs a new column, add it to a mart first.</li>
-    <li>Include it in a view in <a href="../semantic/model/views/finance.yml"><code>semantic/model/views/</code></a>.</li>
-    <li><code>just up</code> (the model is baked into the image), then <code>docker compose restart mcp</code> so the
-      tool description lists the new metric.</li>
-    <li>Extend the smoke test (<a href="../scripts/smoke/smoke_test.py"><code>smoke_test.py</code></a>) to check it.</li>
+    <li>Add a measure to a private cube in <a href="../semantic/model/"><code>semantic/model/cubes/</code></a> over a Gold
+      model, with a <code>description</code> and <code>meta.unit</code>. If it needs a new column, add it to a Gold model first.</li>
+    <li>Include it in a view in <code>semantic/model/views/</code>.</li>
+    <li><code>just up</code> (the model is baked into the image). The MCP server accepts the metric on the next call;
+      <code>docker compose restart mcp</code> so the tool description lists it.</li>
+    <li>Add tests on the Gold model's keys, and extend the unit or smoke fixtures if you change a rule.</li>
   </ol>
-  <h4>Add a source (v0)</h4>
-  <p>Today a new source touches code as well as config: a dlt source in
-  <a href="../pipelines/src/plumber/sources/dummy.py"><code>pipelines/src/plumber/sources/</code></a>, a settings model in
-  <a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a>, a call in
-  <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a>, an asset in
-  <a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, then staging models under
-  <code>transform/models/staging/&lt;source&gt;/</code> and on up to marts and Cube. Getting this down to config and
-  models alone is a goal of v0.1.</p>
+  <h4>Add a source</h4>
+  <p>A source is a module plus config, with no CLI, ingest or Dagster changes
+  (<a href="adr/0014-source-contract.md">ADR 0014</a>): write <code>pipelines/src/plumber/sources/&lt;name&gt;.py</code> with a
+  typed <code>SourceConfig</code>, a <code>build</code> function and a module-level <code>SOURCE = SourceSpec(...)</code>; add
+  it to <code>BUILTIN_SOURCE_MODULES</code> in <a href="../pipelines/src/plumber/sources/registry.py"><code>registry.py</code></a>;
+  declare its Bronze tables in <code>transform/models/bronze/&lt;name&gt;/</code>; enable it in a tenant file. The
+  synthetic fixture <a href="../scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py"><code>synthetic.py</code></a>
+  is a working example.</p>
   <h4>Change a port or password</h4>
   <p>Edit <code>.env</code> and run <code>just up</code>. For database role passwords, also run <code>ALTER ROLE</code>
   (see the note under <a href="#c-env">.env variables</a>).</p>
@@ -1101,25 +1124,25 @@ sources:
 
 <!-- ============================================================ -->
 <section id="security">
-  <h2>6. Security and v0 limits</h2>
+  <h2>6. Security and current limits</h2>
   <ul>
     <li>Only the MCP server faces AI clients. It holds no database credentials, only calls Cube, is bound
       to one tenant, and its tool takes no tenant and no SQL.</li>
-    <li>Cube reads <code>&lt;tenant&gt;_marts</code> as <code>cube_reader</code> and takes the tenant only from a
-      signed token; a query can't name a tenant.</li>
-    <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code>, the one-off <code>pipelines</code>
-      service and the <code>smoke</code> test (which reads the raw tables to compare) hold its password; the
-      Dagster webserver and daemon don't.</li>
+    <li>Cube reads <code>&lt;tenant&gt;_gold</code> as <code>cube_reader</code> (refused on Bronze and Silver) and takes the
+      tenant only from a signed token; a query can't name a tenant.</li>
+    <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code> and the one-off <code>pipelines</code>
+      service hold its password; the Dagster webserver and daemon don't.</li>
+    <li>Tenant files are private (outside the repo) and hold no secrets; config errors never echo values.</li>
     <li>Every port is bound to <code>127.0.0.1</code>. Nothing uses TLS, and the Dagster UI and the MCP endpoint
       have no login: fine on a laptop, not for hosting.</li>
-    <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube, the MCP server and the
-      <code>smoke</code> test (which mints tokens to check tenant isolation) get it. Per-client keys or an identity provider come with hosting (<a href="adr/0009-semantic-layer-cube.md">ADR 0009</a>,
+    <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube and the MCP server get it (the
+      smoke stack uses its own throwaway secret). Per-client keys or an identity provider come with hosting (<a href="adr/0009-semantic-layer-cube.md">ADR 0009</a>,
       <a href="adr/0010-serving-mcp.md">ADR 0010</a>).</li>
   </ul>
 </section>
 
 <footer>
-  Describes Plumber v0 as of 26 November 2026. Shorter text version:
+  Describes Plumber at v0.1 Phase 0 (platform reset), 30 November 2026. Shorter text version:
   <a href="architecture.md"><code>docs/architecture.md</code></a>. Decisions:
   <a href="adr/"><code>docs/adr/</code></a>. When the code and this page disagree, the code is right; please
   fix the page.

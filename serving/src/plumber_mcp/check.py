@@ -4,10 +4,12 @@
 
 Lists the tools, checks `get_metric` offers no way to pick a tenant, asks for the first
 metric by period, and checks an unknown metric is refused. Exits non-zero on any failure.
+When the server has no tenant configured, or the tenant has no metrics yet, it checks that
+get_metric says so clearly (a tool error, not a crash) and exits 0.
 
 What: A small MCP client that exercises the running server the way an AI client would and
     prints the metric by period with its total.
-Why: Proves the whole serving path (MCP transport -> get_metric -> Cube -> marts) works and
+Why: Proves the whole serving path (MCP transport -> get_metric -> Cube -> Gold) works and
     keeps its promises (one tool, no tenant parameter, unknown names refused) without an AI
     client. ADR 0010; listed in serving/README.md.
 Component: runs inside the `mcp` container, on demand. It is installed with the server
@@ -54,8 +56,15 @@ async def run(url: str, granularity: str) -> int:
             if line.startswith("- ")
         ]
         if not metrics:
-            print("FAIL: the tool description lists no metrics")
-            return 1
+            # No tenant, or no metrics yet: the tool must explain that, as a tool error.
+            empty = await client.call_tool("get_metric", {"metric": "any_metric"})
+            text = empty.content[0].text if empty.content else ""
+            known = ("No tenant is configured", "No metrics are defined yet")
+            if not empty.is_error or not any(k in text for k in known):
+                print(f"FAIL: no metrics listed, and get_metric did not explain why: {text}")
+                return 1
+            print(f"empty catalogue: ok ({text})")
+            return 0
 
         # structured_content is the MetricResult the server returns (server.py).
         result = await client.call_tool(

@@ -20,8 +20,8 @@ Claude Code:
 claude mcp add --transport http plumber http://localhost:8000/mcp
 ```
 
-Then ask, for example, "What was our invoiced revenue by quarter this year?".
-Any MCP client that speaks streamable HTTP works the same way.
+Then ask a question about the tenant's metrics. Any MCP client that speaks streamable HTTP
+works the same way.
 
 ## The tool
 
@@ -29,5 +29,12 @@ Any MCP client that speaks streamable HTTP works the same way.
 (`period`, one key per `group_by` dimension, `value`), the total for the date range, the
 unit and the tenant. The tool description lists the available metrics and dimensions.
 
-The tenant is `MCP_TENANT` in `.env` (default `demo_alpha`); change it and `just up` to
-serve another tenant. Design: `docs/adr/0010-serving-mcp.md`.
+The tenant is `MCP_TENANT` in `.env`; change it and `just up` to serve another tenant.
+Two states return a clear tool error instead of data, with the server still healthy:
+
+- `MCP_TENANT` empty (the default): "No tenant is configured for this MCP server ...".
+- A tenant with no metrics yet (no Cube views, as in Phase 0): "No metrics are defined yet
+  for tenant ...". Metrics added later are found on the next call (the catalogue refreshes
+  when a name is missing); restart the server to list them in the tool description.
+
+Design: `docs/adr/0010-serving-mcp.md`, `docs/adr/0015-test-isolation-and-empty-catalogue.md`.
