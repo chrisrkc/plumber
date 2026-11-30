@@ -3,11 +3,11 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0.1 Phase 0, the platform reset. The plumbing works end to end (dlt →
-> Postgres Bronze → dbt Silver/Gold → Cube → MCP, orchestrated by Dagster, per tenant), but
-> no data source, model or metric ships yet: those arrive with real sources in Phase 1 and
-> later. A fresh stack runs with no tenants and an empty metric catalogue. The whole chain is
-> proven on synthetic data in an isolated test stack (`just smoke`).
+> **Status:** v0.1 Phase 1, sources to Bronze. The plumbing works end to end (provider →
+> private cache → dlt Bronze → dbt Silver/Gold → Cube → MCP, orchestrated by Dagster, per
+> tenant). Two provider sources ship (Football-Data, API-Football); no model or metric ships
+> yet. A fresh stack runs with no tenants and an empty metric catalogue. The whole chain is
+> proven on synthetic data and a fake provider in an isolated test stack (`just smoke`).
 > Design: [docs/architecture.md](docs/architecture.md), and an illustrated guide with
 > diagrams, client access and configuration in `docs/architecture.html` (open it in a
 > browser from a clone). Decisions: [docs/adr/](docs/adr/).
@@ -52,17 +52,37 @@ the shared defaults in [config/defaults.yaml](config/defaults.yaml).
 1. Pick a private folder, e.g. `C:/Users/<you>/AppData/Local/Plumber/tenants`, and set
    `TENANTS_DIR` to it in `.env`.
 2. Copy [config/tenant.template.yaml](config/tenant.template.yaml) there as `<id>.yaml` and
-   edit `id`, `name` and any overrides (e.g. `timezone`). Keep `sources: {}` until a source
-   module for it exists. Never put secrets in it; a source setting that needs one names an
-   environment variable set in `.env`.
+   edit `id`, `name` and any overrides (e.g. `timezone`, `schedule`). List sources under
+   `sources` (see "Sources" below). Never put secrets in it; a source setting that needs one
+   names an environment variable set in `.env`.
 3. `just tenants` validates it. If you changed `TENANTS_DIR` in step 1, `just up` remounts
    the folder. Otherwise run `just reload-tenants` so Dagster re-reads the tenant files
    (`just up` doesn't recreate the services when only their contents change). Do the same
-   after removing a file or changing `timezone`, between runs. Cube reads the folder on
-   each request.
+   after removing a file, changing `timezone` or `schedule`, or enabling a new source,
+   between runs. Cube reads the folder on each request.
 4. To serve it over MCP, set `MCP_TENANT=<id>` in `.env` and `just up`.
 
 Field reference: [tenants/README.md](tenants/README.md).
+
+## Sources
+
+Provider sources download into a private cache, then replay it into Bronze
+([docs/architecture.md](docs/architecture.md#sources-acquisition-and-replay), ADRs
+[0016](docs/adr/0016-source-acquisition-cache-and-replay.md) and
+[0017](docs/adr/0017-bronze-record-versions.md)). Set `CACHE_DIR` in `.env` to a private
+folder (e.g. `C:/Users/<you>/AppData/Local/Plumber/cache`) and any provider keys (e.g.
+`API_FOOTBALL_KEY`), then:
+
+```powershell
+just acquire <tenant>    # download (paced, within each provider's limits and refresh guard)
+just ingest <tenant>     # replay the cache into <tenant>_bronze: no provider request, no key
+just refresh <tenant>    # both; what each Dagster run does
+```
+
+Each writes a receipt into the cache. A rebuilt warehouse only needs `just ingest`; never
+delete the cache to "reset". Source contracts (terms, scope, limits, identity):
+[docs/contracts/](docs/contracts/); adding a source starts from
+[docs/contracts/source-integration.md](docs/contracts/source-integration.md).
 
 ## Ask from an AI client
 
@@ -80,7 +100,7 @@ answers that none are defined yet (or that no tenant is configured).
 ## Look around
 
 - Dagster UI, http://localhost:3000: assets, runs and schedules per tenant (empty until a
-  source or model exists).
+  tenant enables a source or a model exists).
 - The metric catalogue through Cube's REST API: `just metric <tenant>` lists metrics (none
   yet); `just metric <tenant> <view.measure> [quarter]` queries one.
 - The data: `just psql`, then e.g. `\dn` to list schemas (`\q` quits).
@@ -91,14 +111,14 @@ Each tenant's data lives in its own schemas (ADR [0012](docs/adr/0012-medallion-
 
 | Layer | Schema | Built by | Read by |
 |---|---|---|---|
-| Bronze | `<tenant>_bronze` | dlt, from the tenant's enabled sources | dbt |
+| Bronze | `<tenant>_bronze` | dlt, from the tenant's enabled sources (cached sources: replayed from the cache, with versions) | dbt |
 | Silver | `<tenant>_silver` | dbt, `transform/models/silver/` | dbt |
 | Gold | `<tenant>_gold` | dbt, `transform/models/gold/` | dbt and Cube (`cube_reader`, read-only) |
 
 Each layer can also run on its own, outside Dagster:
 
 ```powershell
-just ingest all     # load enabled sources into <tenant>_bronze (dlt)
+just ingest all     # load enabled sources into <tenant>_bronze (dlt; cache replay)
 just dbt all        # build and test the dbt models
 ```
 
@@ -129,7 +149,9 @@ just dbt all        # build and test the dbt models
 | psql | `just psql [db]` | `docker compose exec postgres psql -U postgres -d warehouse` |
 | Validate tenants | `just tenants` | `docker compose run --rm --build pipelines plumber tenants` |
 | Make Dagster re-read tenant files | `just reload-tenants` | `docker compose up -d --no-deps --no-build --force-recreate --wait dagster-code dagster-webserver dagster-daemon` |
-| Load data | `just ingest <tenant\|all>` | `docker compose run --rm --build pipelines plumber ingest all` |
+| Download into the cache | `just acquire <tenant\|all> [source]` | `docker compose run --rm --build pipelines plumber acquire all` |
+| Load data (cache replay) | `just ingest <tenant\|all> [source]` | `docker compose run --rm --build pipelines plumber ingest all` |
+| Download, then load | `just refresh <tenant\|all> [source]` | `docker compose run --rm --build pipelines plumber refresh all` |
 | Model data | `just dbt <tenant\|all> [dbt args]` | `docker compose run --rm --build pipelines plumber dbt all` |
 | Re-lock Python deps | `just lock` | `docker compose run --rm uv-lock` |
 | Stop | `just down` | `docker compose down` |
@@ -140,7 +162,8 @@ Without just, copy `.env.example` to `.env` yourself before the first `docker co
 ## Configuration
 
 Everything is set in `.env` (git-ignored); `.env.example` documents each variable. Tenant
-configs live in the private folder `TENANTS_DIR` points at (see "Add a tenant"). The smoke
+configs live in the private folder `TENANTS_DIR` points at (see "Add a tenant"), provider
+downloads in the private folder `CACHE_DIR` points at. The smoke
 test uses its own settings, `scripts/smoke/smoke.env`, and never reads `.env`.
 
 ## Licence

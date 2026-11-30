@@ -2,7 +2,8 @@
 # Image: plumber-smoke. Build context is scripts/smoke/ (see compose.yaml).
 #
 # What: builds the image for the whole-stack smoke test: Python 3.12, the locked dependencies
-#   from uv.lock, and smoke_test.py.
+#   from uv.lock, smoke_test.py and the fake provider (fixtures/providers/fake_provider.py,
+#   run as the smoke stack's fake-provider service).
 # Why: the smoke test checks the running stack from the outside, so it has its own image and
 #   its own uv project and shares no code with the services (AGENTS.md repo map; ADR 0003 for
 #   images and uv). The first line above is a BuildKit parser directive and must stay first.
@@ -12,7 +13,8 @@
 # Used by: scripts/smoke/compose.smoke.yaml (service `smoke`, build context ./scripts/smoke,
 #   image plumber-smoke:smoke, profile smoke).
 # Uses: scripts/smoke/pyproject.toml and uv.lock (dependencies), scripts/smoke/smoke_test.py
-#   (the test), base image python:3.12.16-slim-trixie and the uv binary from
+#   (the test), scripts/smoke/fixtures/providers/fake_provider.py (stdlib only), base
+#   image python:3.12.16-slim-trixie and the uv binary from
 #   ghcr.io/astral-sh/uv:0.13.10, both pinned to a tag. Same layout as serving/Dockerfile.
 
 FROM python:3.12.16-slim-trixie
@@ -38,7 +40,7 @@ COPY pyproject.toml uv.lock ./
 # The cache mount keeps uv's download cache between builds without putting it in the image.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
-COPY smoke_test.py ./
+COPY smoke_test.py fixtures/providers/fake_provider.py ./
 USER plumber
 # Exit code is the test result: 0 if every check passed, 1 otherwise.
 CMD ["python", "smoke_test.py"]

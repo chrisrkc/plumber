@@ -2,12 +2,18 @@
 #
 # What: a second test-only tenant with different synthetic data, so tenant isolation can be
 #   checked (each tenant must get its own answers). It sets no timezone, so it takes the
-#   platform default from config/defaults.yaml.
-# Why: docs/adr/0015-test-isolation-and-empty-catalogue.md.
+#   platform default from config/defaults.yaml. It also enables the two production provider
+#   sources, pointed at the smoke stack's fake provider (wholly synthetic responses), so
+#   acquisition, the cache, the refresh guard and replay run end to end without a real
+#   provider, key or download.
+# Why: docs/adr/0015-test-isolation-and-empty-catalogue.md,
+#   docs/adr/0016-source-acquisition-cache-and-replay.md.
 # Component: mounted read-only as the tenants folder of the smoke stack
 #   (scripts/smoke/compose.smoke.yaml); copied into the pipelines test image.
 # Used by: scripts/smoke/smoke_test.py, pipelines/tests/.
-# Uses: the synthetic source (scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py).
+# Uses: the synthetic source (scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py);
+#   the fake provider (scripts/smoke/fixtures/providers/fake_provider.py, service
+#   fake-provider); API_FOOTBALL_KEY from scripts/smoke/smoke.env (a throwaway value).
 id: smoke_beta
 name: Smoke test tenant beta (synthetic)
 sources:
@@ -16,3 +22,14 @@ sources:
     items: 7
     days: 90
     start_date: 2025-02-01
+  football_data:
+    divisions: [XA, XB]
+    seasons: [2024, 2026]
+    current_season: 2026
+    base_url: http://fake-provider:8080/football-data/mmz4281
+  api_football:
+    api_key_env: API_FOOTBALL_KEY
+    leagues: [9001, 9002]
+    seasons: [2024, 2026]
+    current_season: 2026
+    base_url: http://fake-provider:8080/api-football

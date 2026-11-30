@@ -86,6 +86,22 @@ def test_fixture_tenants_are_valid(synthetic_registry, defaults):
     assert tenants["smoke_alpha"].timezone == "Europe/Dublin"
 
 
+def test_schedule_defaults_merge_with_tenant_overrides(tmp_path, synthetic_registry, defaults):
+    tenant = load_one(tmp_path, VALID.format(id="acme_test"), synthetic_registry, defaults)
+    assert tenant.schedule == defaults.schedule and not tenant.schedule.enabled
+    text = VALID.format(id="acme_test") + 'schedule:\n  cron: "0 18 * * 2,5"\n'
+    tenant = load_one(tmp_path, text, synthetic_registry, defaults)
+    # The mapping merges: cron from the tenant, enabled still the (stopped) default.
+    assert (tenant.schedule.cron, tenant.schedule.enabled) == ("0 18 * * 2,5", False)
+
+
+@pytest.mark.parametrize("cron", ["daily", "0 6 * *", "0 6 * * * *", "0 6 * * 1;rm"])
+def test_bad_cron_is_rejected(tmp_path, synthetic_registry, defaults, cron):
+    text = VALID.format(id="acme_test") + f'schedule:\n  cron: "{cron}"\n'
+    with pytest.raises(TenantConfigError, match="schedule.cron"):
+        load_one(tmp_path, text, synthetic_registry, defaults)
+
+
 # --- zero tenants, zero sources ------------------------------------------------------------
 
 
@@ -108,7 +124,7 @@ def test_tenant_without_sources(tmp_path, empty_registry, sources):
 
 
 def test_unregistered_source_is_rejected(tmp_path, empty_registry):
-    # Production registry is empty in Phase 0, so any source block is refused.
+    # A source block naming a source the registry doesn't have is refused.
     with pytest.raises(TenantConfigError, match="no source module is registered"):
         load_one(tmp_path, VALID.format(id="acme_test"), empty_registry, PlatformDefaults())
 

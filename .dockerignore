@@ -36,3 +36,5 @@ transform/logs
 docs
 # Tenant configs are bind-mounted at run time (compose.yaml), never baked into an image.
 tenants
+# The default private acquisition cache (CACHE_DIR): bind-mounted, never baked in.
+cache

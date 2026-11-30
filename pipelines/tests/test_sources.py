@@ -1,6 +1,6 @@
 """Tests for the source contract and registry.
 
-What: checks plumber/sources: production ships no source modules in Phase 0; source and
+What: checks plumber/sources: production ships exactly the two provider sources; source and
     table names are validated (independently of the tenant id rule) and must fit Postgres
     identifiers; duplicate registrations are refused; extra modules from the environment
     are validated and must define SOURCE; secrets are resolved by name without echoing values.
@@ -32,17 +32,22 @@ def spec(name="ok_source", tables=(TableSpec("rows", primary_key=("id",)),)):
                       tables=tables, build=lambda c, ctx: None)
 
 
-def test_production_ships_no_sources():
-    # Phase 0: no real source yet, and no fake or demo source in production.
-    assert BUILTIN_SOURCE_MODULES == ()
-    assert module_paths({}) == []
+def test_production_ships_the_provider_sources_only():
+    # Phase 1: the two provider sources, each with acquisition; no fake or demo source.
+    assert module_paths({}) == list(BUILTIN_SOURCE_MODULES)
+    registry = registry_from_modules(BUILTIN_SOURCE_MODULES)
+    assert registry.names() == ["api_football", "football_data"]
+    for s in registry.specs():
+        assert s.acquisition is not None
+        assert s.bronze_tables() == [f"{s.name}_{t}" for t in
+                                     ("fetches", "snapshots", "payloads", "records", "versions")]
 
 
 def test_extra_modules_from_environment():
     env = {"PLUMBER_EXTRA_SOURCE_MODULES": " plumber_fixtures.synthetic , "}
-    assert module_paths(env) == ["plumber_fixtures.synthetic"]
+    assert module_paths(env) == [*BUILTIN_SOURCE_MODULES, "plumber_fixtures.synthetic"]
     registry = registry_from_modules(module_paths(env))
-    assert registry.names() == ["synthetic"]
+    assert registry.names() == ["api_football", "football_data", "synthetic"]
 
 
 @pytest.mark.parametrize("bad", ["../evil", "os;rm", "a b", "1mod"])

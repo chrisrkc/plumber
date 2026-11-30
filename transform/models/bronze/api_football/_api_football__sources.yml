@@ -1,0 +1,31 @@
+# Declares the API-Football Bronze tables as dbt source `api_football`.
+#
+# What: the five tables the api_football source replays into <tenant>_bronze from the private
+#   acquisition cache (pipelines/src/plumber/sources/api_football.py, cached.py).
+# Why: Silver models (Phase 2) read Bronze only through these declarations
+#   (docs/adr/0012-medallion-schemas.md, docs/adr/0017-bronze-record-versions.md). No data
+#   tests here: tenants without this source also run `dbt build`, and dlt already enforces
+#   the primary keys by merging on them.
+# Component: dbt project (production).
+# Used by: nothing yet (no Silver models in Phase 1).
+# Uses: var('tenant').
+sources:
+  - name: api_football
+    description: API-Football v3 responses as observed (docs/contracts/api-football.md).
+    schema: "{{ var('tenant') }}_bronze"
+    tables:
+      - name: fetches
+        identifier: api_football_fetches
+        description: Every request attempt (acquisition ledger), quota headers included. Key fetch_id.
+      - name: snapshots
+        identifier: api_football_snapshots
+        description: Every cached response, parsed (envelope, validity, issues). Key snapshot_id.
+      - name: payloads
+        identifier: api_football_payloads
+        description: Distinct response items as JSONB (league, team, fixture, fixture_detail). Key payload_hash.
+      - name: records
+        identifier: api_football_records
+        description: Items per snapshot. Key snapshot_id, record_type, scope_key, record_key (partial snapshots included).
+      - name: versions
+        identifier: api_football_versions
+        description: Item version history (new, changed, absent, reappeared). Key version_id.

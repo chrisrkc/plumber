@@ -29,8 +29,23 @@ name: Your tenant name
 # timezone: Europe/Dublin
 # Optional: only EUR is supported for now.
 # currency: EUR
+# Optional: when the pipeline runs (5-field cron in `timezone`) and whether the schedule starts
+# running. Default (config/defaults.yaml): "0 6 * * *", enabled: false.
+# schedule:
+#   cron: "0 18 * * 2,5"
+#   enabled: true
 
 # Sources to load, keyed by registered source name (`just tenants` lists them). Empty means
 # the tenant is configured but loads nothing. Each block's settings are defined by the source
-# module; add `enabled: false` to keep settings without loading.
+# module (docs/contracts/<source>.md); add `enabled: false` to keep settings without loading.
+# Example (seasons are start years; secrets are env var names, set in .env):
+#   football_data:
+#     divisions: [E0]
+#     seasons: [2025, 2026]
+#     current_season: 2026
+#   api_football:
+#     api_key_env: API_FOOTBALL_KEY
+#     leagues: [39]
+#     seasons: [2025, 2026]
+#     current_season: 2026
 sources: {}

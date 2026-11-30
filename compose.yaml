@@ -16,9 +16,10 @@
 #     variables listed under its own `environment:` below.
 #   - Build files: pipelines/Dockerfile (context: repo root, so the root .dockerignore
 #     applies), semantic/Dockerfile, serving/Dockerfile.
-#   - Bind mounts (read-only config only): infra/postgres/init/ and the tenants folder
-#     (TENANTS_DIR, default ./tenants, which holds no tenant files: point it at a private
-#     folder). The uv-lock tool also mounts the Python projects.
+#   - Bind mounts: read-only config (infra/postgres/init/ and the tenants folder, TENANTS_DIR,
+#     default ./tenants, which holds no tenant files: point it at a private folder) and the
+#     private acquisition cache (CACHE_DIR, read-write, writer services only). The uv-lock
+#     tool also mounts the Python projects.
 #   - Named volumes: pgdata, dagster_storage.
 #
 # The smoke test is not defined here: it runs in its own Compose project (plumber-smoke)
@@ -66,9 +67,21 @@ x-warehouse-env: &warehouse-env
   # Same password for dbt; the DBT_ENV_SECRET_ prefix keeps it out of dbt's logs.
   DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
 
+# Source acquisition (ADR 0016), for the writer services only (dagster-code, pipelines): the
+# private cache path and the provider secrets that tenant files name. Cube, MCP and the other
+# Dagster services never get these. An empty API_FOOTBALL_KEY only fails acquisition;
+# replaying the cache never needs it.
+x-acquire-env: &acquire-env
+  PLUMBER_CACHE_DIR: /opt/plumber/cache
+  API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:-}
+
 # Tenant configs, mounted read-only. TENANTS_DIR (from .env) can point at a private folder
 # outside this public repo (ADR 0005); relative paths resolve from the repo root.
 x-tenants-volume: &tenants-volume ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants:ro
+# The private acquisition cache (original provider downloads, fetch ledger, receipts),
+# read-write. CACHE_DIR (from .env) should point outside this public repo; the default
+# ./cache is git- and docker-ignored. Nothing in Plumber deletes from it.
+x-cache-volume: &cache-volume ${CACHE_DIR:-./cache}:/opt/plumber/cache
 
 services:
   # --- Storage ---------------------------------------------------------------------------
@@ -122,13 +135,13 @@ services:
   # gRPC port 4266 is internal only (not published); dagster-webserver and dagster-daemon
   # find it through pipelines/workspace.yaml (host dagster-code, port 4266). Runs launched
   # by DefaultRunLauncher execute as subprocesses here, so this is the only Dagster service
-  # with warehouse credentials and the tenants folder.
+  # with warehouse credentials, provider secrets, the tenants folder and the cache.
   dagster-code:
     <<: *pipelines-image
     restart: unless-stopped
     command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "4266", "-m", "plumber.definitions"]
     environment:
-      <<: *warehouse-env
+      <<: [*warehouse-env, *acquire-env]
       DAGSTER_PG_PASSWORD: ${DAGSTER_DB_PASSWORD:?Missing in .env}
       # For `plumber pipeline` (just pipeline), which runs in this container.
       # pipelines/src/plumber/orchestrate.py submits runs to the webserver's GraphQL API at
@@ -141,6 +154,8 @@ services:
       # Tenant files define the partitions (one per tenant; none if the folder is empty); a
       # new or removed file needs `just reload-tenants` (`up` doesn't notice changed files).
       - *tenants-volume
+      # Scheduled and UI runs acquire into, and replay from, the private cache.
+      - *cache-volume
       # Step outputs and compute logs (pipelines/dagster.yaml), shared with the webserver so
       # the UI can show logs of runs executed here.
       - dagster_storage:/opt/dagster/storage
@@ -186,8 +201,8 @@ services:
   # Starts queued runs and evaluates schedules.
   # The QueuedRunCoordinator (pipelines/dagster.yaml, up to 4 concurrent runs) needs this
   # daemon: without it, runs submitted through the webserver stay queued. It also ticks
-  # the per-tenant `daily_pipeline_<tenant>` schedules, which ship stopped. No published
-  # port, no warehouse credentials.
+  # the per-tenant `scheduled_pipeline_<tenant>` schedules (stopped unless the tenant file
+  # enables them). No published port, no warehouse credentials, no provider secrets.
   dagster-daemon:
     <<: *pipelines-image
     restart: unless-stopped
@@ -209,7 +224,7 @@ services:
   # Cube: REST API on 4000. Reads <tenant>_gold as the read-only cube_reader role; the
   # tenant comes from the signed API token (semantic/cube.js).
   # ADR 0009, 0012. Image plumber-cube:dev is cubejs/cube with semantic/cube.js,
-  # semantic/model/ (no cubes or views in Phase 0: an empty catalogue) and semantic/tools/
+  # semantic/model/ (no cubes or views yet: an empty catalogue) and semantic/tools/
   # baked in (semantic/Dockerfile). Clients: the mcp service, `just metric` /
   # `just cube-token` (semantic/tools/, run inside this container), and local tools on
   # http://localhost:4000 holding a token.
@@ -297,18 +312,19 @@ services:
   # Services below sit in profiles, so `docker compose up` (and `just up`) skip them;
   # `docker compose run <service>` starts one explicitly and removes it after (--rm).
 
-  # `just ingest`, `just dbt`, `just tenants`. In the "jobs" profile, so `docker compose up`
-  # doesn't start it.
-  # Same image and warehouse credentials as dagster-code, so the CLI runs the same code
-  # (ingest_tenant, dbt with the tenant var) outside Dagster. The command comes from the
-  # justfile (`plumber ingest|dbt|tenants ...`); the image default is `plumber --help`.
+  # `just acquire|ingest|refresh`, `just dbt`, `just tenants`. In the "jobs" profile, so
+  # `docker compose up` doesn't start it.
+  # Same image, warehouse credentials, cache and provider secrets as dagster-code, so the CLI
+  # runs the same code (acquire/refresh/ingest, dbt with the tenant var) outside Dagster. The
+  # command comes from the justfile (`plumber ...`); the image default is `plumber --help`.
   pipelines:
     <<: *pipelines-image
     profiles: ["jobs"]
     environment:
-      <<: *warehouse-env
+      <<: [*warehouse-env, *acquire-env]
     volumes:
       - *tenants-volume
+      - *cache-volume
     depends_on:
       postgres:
         condition: service_healthy

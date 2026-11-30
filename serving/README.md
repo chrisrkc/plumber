@@ -33,7 +33,7 @@ The tenant is `MCP_TENANT` in `.env`; change it and `just up` to serve another t
 Two states return a clear tool error instead of data, with the server still healthy:
 
 - `MCP_TENANT` empty (the default): "No tenant is configured for this MCP server ...".
-- A tenant with no metrics yet (no Cube views, as in Phase 0): "No metrics are defined yet
+- A tenant with no metrics yet (no Cube views yet): "No metrics are defined yet
   for tenant ...". Metrics added later are found on the next call (the catalogue refreshes
   when a name is missing); restart the server to list them in the tool description.
 

@@ -8,7 +8,7 @@ This file is canonical; `CLAUDE.md` only imports it.
 Plumber: an open-source, containerised data platform. It ingests data per tenant,
 models it, defines metrics in a semantic layer and serves them to AI clients over MCP.
 
-    dlt → <tenant>_bronze → dbt → <tenant>_silver → <tenant>_gold → Cube → MCP server → AI client
+    provider → private cache → dlt → <tenant>_bronze → dbt → <tenant>_silver → <tenant>_gold → Cube → MCP server → AI client
     (Postgres; orchestrated by Dagster, one partition per tenant)
 
 ## Build status
@@ -17,7 +17,9 @@ v0 (the plumbing) is complete. v0.1 (football analytics, one private research te
 progress, in phases planned outside this repo. Phase 0 resets the platform: the v0 demo
 tenants, fake-data source and demo models are gone; the platform ships no source, model or
 metric, runs with zero tenants and an empty catalogue, and is proven end to end on
-synthetic fixtures in an isolated smoke stack. Real sources start in Phase 1.
+synthetic fixtures in an isolated smoke stack. Phase 1 adds the Football-Data and API-Football
+sources: acquisition into a private cache, replay into versioned Bronze. No Silver or Gold
+models or metrics until their Phase 2 and 3 contracts are agreed.
 
 ## Repo map
 
@@ -25,13 +27,13 @@ synthetic fixtures in an isolated smoke stack. Real sources start in Phase 1.
 |---|---|
 | `config/` | Committed platform defaults (`defaults.yaml`) and the blank tenant template. |
 | `tenants/` | README only. Tenant files live in a private folder (`TENANTS_DIR`). |
-| `pipelines/` | Python package `plumber`: tenant config, source contract and registry, dlt ingestion, Dagster definitions. |
+| `pipelines/` | Python package `plumber`: tenant config, source contract and registry, provider sources, acquisition cache and replay, dlt ingestion, Dagster definitions. |
 | `transform/` | dbt project: Bronze source declarations, Silver and Gold models (none yet). |
 | `semantic/` | Cube config and data model (no cubes or views yet). |
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
 | `scripts/smoke/` | Isolated smoke stack (overlay, env, own image) and every synthetic test fixture (`fixtures/`). |
-| `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change) and decision records in `adr/`. |
+| `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change), decision records in `adr/` and source contracts in `contracts/`. |
 
 ## Commands
 
@@ -45,7 +47,9 @@ Prerequisites: Docker Desktop (WSL2 backend), git, just. Nothing else runs on th
 | Open psql | `just psql [database]` |
 | Validate and list tenants and registered sources | `just tenants` |
 | Make Dagster re-read tenant files (recreates only the Dagster services) | `just reload-tenants` |
-| Load one tenant's enabled sources (or all) | `just ingest <tenant>` / `just ingest all` |
+| Download a tenant's sources into the private cache | `just acquire <tenant> [source]` |
+| Load (cache replay, no provider request) one tenant's sources (or all) | `just ingest <tenant> [source]` / `just ingest all` |
+| Download, then load (what Dagster runs) | `just refresh <tenant> [source]` |
 | Run the pipeline in Dagster for all tenants (or one) | `just pipeline` / `just pipeline <tenant>` |
 | Dagster UI | http://localhost:3000 |
 | Metric catalogue, or one metric by period, through Cube | `just metric <tenant> [view.measure] [month\|quarter\|...]` |
@@ -68,7 +72,8 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   lives in `pipelines/src/plumber/tenants.py`, with copies in the dbt schema macro,
   `semantic/cube.js`, the MCP server's `config.py` and the smoke test; change them together
   (`pipelines/tests/test_tenant_id_rule.py` fails otherwise). Never hard-code a tenant; it
-  comes from config or the Dagster partition. Zero tenants is a valid state.
+  comes from config or the Dagster partition. Zero tenants is a valid state. A tenant's
+  `schedule` (`cron`, `enabled`) sets its Dagster schedule (ADR 0018).
 - **Tenant config (ADR 0013):** `config/defaults.yaml` (committed) < `<TENANTS_DIR>/<id>.yaml`
   (private, outside the repo). Mappings merge, lists and scalars replace. Unknown keys are
   errors. Errors never echo values. No tenant file is ever committed; tests use the fixtures.
@@ -82,12 +87,28 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   the CLI, `ingest.py` or `definitions.py`. Bronze tables are `<tenant>_bronze.<source>_<table>`,
   loaded with `merge` on the declared primary key so reruns never duplicate rows. Secrets
   only as `SecretEnvName` fields (an env var name). No fake or demo source in production.
+- **Provider sources (ADRs 0016, 0017):** `cached_source(...)` with an `Acquisition(run,
+  policy, parse)`. Only `Acquisition.run` talks to the provider, only through
+  `AcquireContext.fetch` (pacing, retries, quota reserve, per-session cap, refresh guard,
+  ledger); `build` replays the cache offline and never resolves a secret. A parser marks an
+  incomplete body `complete=False` (kept as `partial`, never reused as complete). Statuses
+  `stopped`/`interrupted` fail the run after replay; `blocked` and `complete_with_gaps`
+  don't. The provider lock is a kernel `flock` that fails closed; never delete a lock file
+  or add a stale-lock takeover. The guard measures actual session starts; never add extra
+  schedule ticks or bypass flags. Never delete or rewrite the cache
+  (`CACHE_DIR`, private, outside the repo); keep provider limits in the source module, where
+  config can tighten but not loosen them. Every source has a contract in `docs/contracts/`
+  (start from `source-integration.md`). Don't re-download completed periods to "test":
+  replay the cache, or use the smoke fake provider. Never print the API key, `.env` or
+  request headers; never copy raw provider data into the repo or tests.
 - **Orchestration:** every Dagster asset is partitioned by tenant. Assets call the same
-  functions as the CLI (`ingest_source`, dbt with the tenant var); don't fork the logic.
-  `build_definitions` leaves out what has nothing to do (no sources: no ingest assets; no
-  models: no dbt assets; no assets: no job or schedules). A new or removed tenant file, or a
-  changed `timezone`, needs `just reload-tenants` (between runs); `just up` doesn't recreate
-  Dagster for changed file contents, only for a changed `TENANTS_DIR`.
+  functions as the CLI (`refresh_source`, dbt with the tenant var); don't fork the logic.
+  `build_definitions` leaves out what has nothing to do (no enabled sources: no ingest
+  assets; no models: no dbt assets; no assets: no job or schedules). A run tagged
+  `plumber/mode=replay` skips acquisition. A new or removed tenant file, a changed
+  `timezone` or `schedule`, or a newly enabled source needs `just reload-tenants` (between
+  runs); `just up` doesn't recreate Dagster for changed file contents, only for a changed
+  `TENANTS_DIR` or `CACHE_DIR`.
 - **dbt layers:**
   - `models/bronze/<source>/`: source declarations only (`schema: "{{ var('tenant') }}_bronze"`).
     dbt never writes Bronze; a model there fails to compile.
@@ -114,9 +135,12 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   tenant and no metrics are explicit tool errors, not crashes. Built on `mcp` 2.x
   (`MCPServer`, not the 1.x `FastMCP`).
 - **Tests (ADR 0015):** synthetic fixtures only, all under `scripts/smoke/fixtures/`, never in
-  production folders or images. `just smoke` runs in Compose project `plumber-smoke` with
-  `scripts/smoke/smoke.env` (never `.env`), no host ports and its own labelled volumes; it
-  starts fresh and cleans up only that project.
+  production folders or images. Provider HTTP is tested with `httpx.MockTransport` (unit) or
+  the smoke `fake-provider` (wholly synthetic responses); tests never read the private
+  cache, use a real key or advance the real refresh guard. `just smoke` runs in Compose
+  project `plumber-smoke` with `scripts/smoke/smoke.env` (never `.env`), no host ports and
+  its own labelled volumes (including its cache); it starts fresh and cleans up only that
+  project.
 - **Dependencies:** Python via uv with a committed `uv.lock` per project (`pipelines/`,
   `serving/`, `scripts/smoke/`); images pinned to a tag. Edit a `pyproject.toml`, then `just lock`; never
   hand-edit `uv.lock`.
@@ -130,7 +154,7 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
 
 - Ask before deleting files, dropping schemas or wiping volumes (including `just nuke`).
   Never run `down -v` against the main project.
-- No client data, names or configs in this repo; it is public.
+- No client data, names or configs in this repo; it is public. No raw provider data either.
 - No tool-specific files or folders apart from `CLAUDE.md`.
 - Keep the MCP layer thin and swappable; the spec is still changing.
 - Done means tested: `just test` and `just smoke` pass (`just smoke` always starts from a

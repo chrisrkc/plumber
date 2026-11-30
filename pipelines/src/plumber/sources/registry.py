@@ -7,8 +7,8 @@ What: SourceRegistry, a name -> SourceSpec map, and default_registry(), which bu
 Why: adding a source is a new module plus one line here, never an edit to the CLI, ingest or
     Dagster code (docs/adr/0014-source-contract.md). An explicit
     list, not package scanning or entry points: what runs is visible in one place.
-    Production ships no sources yet (Phase 0), so BUILTIN_SOURCE_MODULES is empty and every
-    tenant's `sources` block must be empty until a real source module is added.
+    Production ships Football-Data and API-Football (Phase 1); a tenant uses one only by
+    listing it under `sources`.
 Component: dlt ingestion and Dagster, inside the plumber-pipelines image.
 Used by: plumber/tenants.py (validates `sources.<name>` blocks), plumber/ingest.py,
     plumber/definitions.py, plumber/cli.py (`plumber tenants` lists registered sources).
@@ -29,9 +29,12 @@ from functools import cache
 
 from plumber.sources.contract import SourceContractError, SourceSpec
 
-# Production source modules, by import path, e.g. "plumber.sources.football_data".
-# Empty in Phase 0: no source ships yet.
-BUILTIN_SOURCE_MODULES: tuple[str, ...] = ()
+# Production source modules, by import path. Registering a source adds nothing to a
+# deployment until a tenant enables it (definitions.py builds assets for enabled sources only).
+BUILTIN_SOURCE_MODULES: tuple[str, ...] = (
+    "plumber.sources.api_football",
+    "plumber.sources.football_data",
+)
 
 # Extra modules (comma-separated import paths) for test images only.
 EXTRA_MODULES_ENV = "PLUMBER_EXTRA_SOURCE_MODULES"

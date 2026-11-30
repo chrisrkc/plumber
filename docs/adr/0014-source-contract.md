@@ -1,6 +1,6 @@
 # 0014. Sources register through a typed contract; no dummy source in production
 
-- Status: accepted
+- Status: accepted; the build-only contract is extended (not replaced) by [0016](0016-source-acquisition-cache-and-replay.md), and "one ingest asset per registered source" is narrowed to enabled sources by [0018](0018-tenant-schedules-and-source-assets.md)
 - Date: 2026-11-30
 
 A source is a Python module that declares a `SourceSpec` (typed config, Bronze tables,

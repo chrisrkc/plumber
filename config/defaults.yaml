@@ -13,11 +13,17 @@
 #   `just ingest`, `just dbt`, `just pipeline` and the Dagster code location.
 # Uses: nothing. Unknown keys are rejected.
 
-# IANA timezone for a tenant's daily 06:00 schedule (ADR 0011).
+# IANA timezone of the tenant's schedule (ADR 0011).
 timezone: UTC
 # Only EUR is supported until amounts carry their currency end to end (ADR 0011).
 currency: EUR
+# When each tenant's pipeline runs (ADR 0018): a 5-field cron in the tenant's timezone, and
+# whether the Dagster schedule starts running. Off unless a tenant file turns it on.
+schedule:
+  cron: "0 6 * * *"
+  enabled: false
 # Per-source defaults, keyed by registered source name. Merged under a tenant's
 # `sources.<name>` block only when the tenant lists that source; never enables a source on its
-# own. Each block is validated by the source module's typed config. No sources ship yet.
+# own. Each block is validated by the source module's typed config (registered:
+# football_data, api_football; their own defaults live in their modules).
 source_defaults: {}

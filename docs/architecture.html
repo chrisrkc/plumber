@@ -187,12 +187,12 @@
 
 <main>
 <header>
-  <p class="eyebrow">Plumber · v0.1 Phase 0 · November 2026</p>
+  <p class="eyebrow">Plumber · v0.1 Phase 1 · November 2026</p>
   <h1>Plumber architecture</h1>
   <p class="lede">How the platform is put together, how to reach each part of it, and where each
   setting lives. Plumber loads data per tenant, models it, defines metrics in a semantic layer
   and serves them to AI clients over MCP. Everything runs in Docker on one machine.</p>
-  <pre class="flowline"><code>dlt → &lt;tenant&gt;_bronze → dbt → &lt;tenant&gt;_silver → &lt;tenant&gt;_gold → Cube → MCP server → AI client
+  <pre class="flowline"><code>provider → private cache → dlt replay → &lt;tenant&gt;_bronze → dbt → &lt;tenant&gt;_silver → &lt;tenant&gt;_gold → Cube → MCP server → AI client
 (Postgres; orchestrated by Dagster, one partition per tenant)</code></pre>
   <p>Links to source files are relative to this file, so they work when you open it from a clone
   (<code>docs/architecture.html</code>). The code is the source of truth; the reasons behind each
@@ -207,7 +207,8 @@
     <div class="fact"><b>Databases</b><span><code>warehouse</code> for data, <code>dagster</code> for Dagster's metadata</span></div>
     <div class="fact"><b>Database roles</b><span><code>plumber</code> writes, <code>cube_reader</code> reads Gold only, <code>dagster</code> owns its own database</span></div>
     <div class="fact"><b>Tenants</b><span>none committed: private files in <code>TENANTS_DIR</code>, over <code>config/defaults.yaml</code>; zero tenants is valid</span></div>
-    <div class="fact"><b>Sources, models, metrics</b><span>none yet (Phase 0): empty catalogue; proven on synthetic fixtures by <code>just smoke</code></span></div>
+    <div class="fact"><b>Sources</b><span>Football-Data and API-Football (Phase 1): acquired into a private cache (<code>CACHE_DIR</code>), replayed into versioned Bronze</span></div>
+    <div class="fact"><b>Models, metrics</b><span>none yet: empty catalogue; the whole chain is proven on synthetic fixtures by <code>just smoke</code></span></div>
   </div>
   <p>From a fresh clone: <code>just up</code> starts the stack (healthy with no tenants),
   <code>just test</code> runs the unit tests, and <code>just smoke</code> checks every layer end to end
@@ -218,20 +219,27 @@
 <!-- ============================================================ -->
 <section id="components">
   <h2>1. Components</h2>
-  <p>Dagster runs two steps per tenant inside its code location: dlt loads each enabled source
-  into the tenant's Bronze schema, then dbt builds the Silver and Gold models. Cube reads only
+  <p>Dagster runs two steps per tenant inside its code location: each enabled source acquires
+  new provider responses into the private cache (within its limits) and dlt replays that cache
+  into the tenant's Bronze schema; then dbt builds the Silver and Gold models. Cube reads only
   Gold and turns it into named metrics. The MCP server is the only part AI clients talk to, and
-  it only talks to Cube. In Phase 0 no source, model or view ships yet, so Dagster has no
-  assets and Cube's catalogue is empty; the diagram shows the shape they plug into.</p>
+  it only talks to Cube. No dbt model or Cube view ships yet, so Cube's catalogue is empty;
+  the diagram shows the shape they plug into.</p>
 
   <div class="figure">
   <svg viewBox="0 0 1100 700" role="img" aria-labelledby="cd-title cd-desc">
     <title id="cd-title">Plumber component diagram</title>
-    <desc id="cd-desc">Tenant config files (private, over committed defaults) define Dagster's partitions and the tenants Cube accepts. Dagster's code location runs dlt, which loads each registered source into the tenant's Bronze schema in the Postgres warehouse database, and dbt, which builds the Silver and Gold schemas. Cube reads Gold as the read-only cube_reader role and exposes public views. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
+    <desc id="cd-desc">Tenant config files (private, over committed defaults) define Dagster's partitions and the tenants Cube accepts. Dagster's code location acquires provider responses into a private cache and runs dlt, which replays each enabled source's cache into the tenant's Bronze schema in the Postgres warehouse database, and dbt, which builds the Silver and Gold schemas. Cube reads Gold as the read-only cube_reader role and exposes public views. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
     <defs>
       <marker id="cf" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-flow"/></marker>
       <marker id="cc" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-ctl"/></marker>
     </defs>
+
+    <!-- Cache -->
+    <rect class="g-cfg" x="20" y="18" width="210" height="52" rx="8"/>
+    <text class="t-title" x="36" y="40">CACHE_DIR (private)</text>
+    <text class="t-sub" x="36" y="58">original downloads · fetch ledger</text>
+    <path class="e-ctl" d="M120,70 V90" marker-end="url(#cc)"/>
 
     <!-- Config -->
     <rect class="g-cfg" x="250" y="18" width="200" height="52" rx="8"/>
@@ -248,7 +256,7 @@
     <text class="t-sub" x="56" y="171">code location plumber.definitions · job pipeline · one partition per tenant</text>
     <rect class="b" x="56" y="186" width="128" height="56" rx="6"/>
     <text class="t-title" x="68" y="209">ingest_&lt;source&gt;</text>
-    <text class="t-sub" x="68" y="229">one per registered source</text>
+    <text class="t-sub" x="68" y="229">acquire + replay</text>
     <rect class="b" x="208" y="186" width="444" height="56" rx="6"/>
     <text class="t-title" x="220" y="209">dbt_models</text>
     <text class="t-sub" x="220" y="229">dagster-dbt: dbt build for the run's tenant (models + tests)</text>
@@ -353,9 +361,9 @@
     <thead><tr><th>Layer</th><th>Tool</th><th>Code</th><th>Runs in</th><th>Decision</th></tr></thead>
     <tbody>
       <tr><td>Storage</td><td>PostgreSQL 18.7</td><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/</code></a></td><td><code>postgres</code></td><td><a href="adr/0004-storage-postgres.md">ADR 0004</a></td></tr>
-      <tr><td>Ingestion</td><td>dlt 1.32</td><td><a href="../pipelines/src/plumber/sources/contract.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a>, <a href="adr/0014-source-contract.md">0014</a></td></tr>
+      <tr><td>Ingestion</td><td>dlt 1.32, httpx 0.29 (acquisition)</td><td><a href="../pipelines/src/plumber/sources/contract.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a>, <a href="adr/0014-source-contract.md">0014</a>, <a href="adr/0016-source-acquisition-cache-and-replay.md">0016</a>, <a href="adr/0017-bronze-record-versions.md">0017</a></td></tr>
       <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a>, <a href="adr/0012-medallion-schemas.md">0012</a></td></tr>
-      <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a>, <a href="adr/0011-tenant-timezone-and-currency.md">0011</a></td></tr>
+      <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a>, <a href="adr/0011-tenant-timezone-and-currency.md">0011</a>, <a href="adr/0018-tenant-schedules-and-source-assets.md">0018</a></td></tr>
       <tr><td>Semantic layer</td><td>Cube 1.6.78</td><td><a href="../semantic/cube.js"><code>semantic/</code></a></td><td><code>cube</code></td><td><a href="adr/0009-semantic-layer-cube.md">ADR 0009</a></td></tr>
       <tr><td>Serving</td><td>MCP Python SDK 2.3 (<code>MCPServer</code>)</td><td><a href="../serving/src/plumber_mcp/server.py"><code>serving/</code></a></td><td><code>mcp</code></td><td><a href="adr/0010-serving-mcp.md">ADR 0010</a>, <a href="adr/0015-test-isolation-and-empty-catalogue.md">0015</a></td></tr>
       <tr><td>Packaging</td><td>Docker Compose, just, uv 0.13, Python 3.12</td><td><a href="../compose.yaml"><code>compose.yaml</code></a>, <a href="../justfile"><code>justfile</code></a></td><td>host</td><td><a href="adr/0003-packaging-compose-just-uv.md">ADR 0003</a></td></tr>
@@ -367,22 +375,26 @@
   <h3>One pipeline run, step by step</h3>
   <ol class="steps">
     <li>A run of job <code>pipeline</code> is requested for one partition (a tenant id): from the UI,
-      from <code>just pipeline</code>, or by the tenant's <code>daily_pipeline_&lt;tenant&gt;</code> schedule. The webserver writes it to the run
+      from <code>just pipeline</code>, or by the tenant's <code>scheduled_pipeline_&lt;tenant&gt;</code> schedule (its <code>schedule.cron</code>). The webserver writes it to the run
       queue in the <code>dagster</code> database.</li>
     <li>The daemon takes it off the queue (at most 4 runs at a time) and asks <code>dagster-code</code> over gRPC to
       launch it. The run executes as a subprocess in <code>dagster-code</code>, the only long-running container that
-      holds warehouse credentials.</li>
+      holds warehouse credentials, provider secrets and the cache.</li>
     <li>Each <code>ingest_&lt;source&gt;</code> asset re-reads the tenant's file (merged over the defaults). If the
-      source is enabled, it runs a dlt pipeline named <code>&lt;tenant&gt;_&lt;source&gt;</code> into
-      <code>&lt;tenant&gt;_bronze</code>, merging on primary keys; otherwise it materialises nothing.</li>
+      source is enabled, it first acquires (unless the run is tagged <code>plumber/mode=replay</code> or the
+      provider's refresh guard says not yet), then replays the cache offline through a dlt pipeline named
+      <code>&lt;tenant&gt;_&lt;source&gt;</code> into <code>&lt;tenant&gt;_bronze</code>, merging on primary keys;
+      otherwise it materialises nothing. An acquisition that ended <code>stopped</code> or
+      <code>interrupted</code> fails the run after the replay; a guard deferral or reported gaps don't.</li>
     <li><code>dbt_models</code> runs <code>dbt build --vars '{"tenant": "&lt;tenant&gt;"}'</code>: the Silver and Gold
       tables and every test, in dependency order. dbt grants <code>cube_reader</code> read access to the tenant's Gold
       schema only.</li>
     <li>Cube queries <code>&lt;tenant&gt;_gold</code> directly when asked (there are no pre-aggregations to refresh).</li>
     <li>The MCP server answers <code>get_metric</code> by sending Cube a query with a short-lived token for its tenant.</li>
   </ol>
-  <p>Until a source module and dbt models exist (Phase 0), the code location has no assets, no
-  <code>pipeline</code> job and no schedules, and <code>just pipeline</code> reports there is nothing to run.</p>
+  <p>With no tenant enabling a source and no dbt models, the code location has no assets, no
+  <code>pipeline</code> job and no schedules, and <code>just pipeline</code> reports there is nothing to run.
+  Registered sources that no tenant enables add nothing.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -516,11 +528,13 @@
   <p>Host ports come from <code>.env</code> (<code>DAGSTER_PORT</code>, <code>POSTGRES_PORT</code>,
   <code>CUBE_PORT</code>, <code>MCP_PORT</code>); the ports inside the containers never change. The
   tenants folder (<code>TENANTS_DIR</code>) is mounted read-only into <code>dagster-code</code>, <code>cube</code>
-  and <code>pipelines</code>.</p>
+  and <code>pipelines</code>; the acquisition cache (<code>CACHE_DIR</code>) read-write into
+  <code>dagster-code</code> and <code>pipelines</code> only. Acquisition is the only outbound traffic: HTTPS
+  from those two containers to the providers named in tenant files.</p>
   <p><code>just smoke</code> runs a second copy of these services as Compose project <code>plumber-smoke</code>,
-  on its own network (<code>plumber-smoke_default</code>) and volumes, with no published ports, plus three
-  test-only services (<code>cube-baseline</code>, <code>mcp-empty</code>, <code>mcp-unconfigured</code>) and the
-  <code>smoke</code> runner. It reaches every service by name inside that network and never this stack.</p>
+  on its own network (<code>plumber-smoke_default</code>) and volumes (its own cache too), with no published
+  ports, plus four test-only services (<code>cube-baseline</code>, <code>mcp-empty</code>,
+  <code>mcp-unconfigured</code>, <code>fake-provider</code>) and the <code>smoke</code> runner. It reaches every service by name inside that network and never this stack.</p>
 </section>
 
 <!-- ============================================================ -->
@@ -618,10 +632,12 @@ just psql dagster         # Dagster's database
   <!-- dlt -->
   <div class="card" id="t-dlt">
     <h3>dlt <small>1.32</small> <span class="tag orch">ingestion</span></h3>
-    <p>Extracts data from a source and loads it into <code>&lt;tenant&gt;_bronze</code>. Sources plug in
-    through a small contract (<a href="adr/0014-source-contract.md">ADR 0014</a>); no source module ships
-    in Phase 0, so a tenant's <code>sources</code> block is empty until Phase 1. The tests use a synthetic
-    fixture source.</p>
+    <p>Loads each source into <code>&lt;tenant&gt;_bronze</code>. Sources plug in through a small contract
+    (<a href="adr/0014-source-contract.md">ADR 0014</a>). Provider sources (Football-Data, API-Football)
+    add an acquisition step that downloads into the private cache; dlt then only replays the cache
+    (<a href="adr/0016-source-acquisition-cache-and-replay.md">ADR 0016</a>) into five versioned tables
+    per source (<a href="adr/0017-bronze-record-versions.md">ADR 0017</a>). The tests use a synthetic
+    fixture source and synthetic provider responses.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Source and resources</dt>
@@ -637,17 +653,35 @@ just psql dagster         # Dagster's database
       <dt>Write disposition: merge</dt>
       <dd>Rows are upserted on the primary key through the <code>&lt;tenant&gt;_bronze_staging</code> schema,
       so running a load twice never duplicates rows.</dd>
+      <dt>Acquisition, cache and replay</dt>
+      <dd><code>Acquisition(run, policy, parse)</code>: paced requests with bounded retries, a quota reserve, a
+      per-session request cap (resumed runs included) and a provider-wide refresh guard measured between actual
+      session starts (a short wait absorbs scheduler jitter); an unfinished session resumes only under the config
+      it started with; redirects are never followed; one acquisition per provider at a time (a kernel
+      <code>flock</code>, released when its holder dies; refused where locks don't work); original bytes stored by
+      SHA-256 with a fetch ledger and receipts. A valid but incomplete response is kept as <code>partial</code>
+      evidence and fetched again, never reused as complete. Statuses: <code>complete</code>,
+      <code>complete_with_gaps</code> (reported), <code>blocked</code> (deferred), <code>stopped</code> and
+      <code>interrupted</code> (failures, raised after the replay). Replay
+      (<code>build</code>) reads only the cache, under an offline guard, without provider secrets. Bronze keeps
+      <code>_fetches</code>, <code>_snapshots</code>, <code>_payloads</code> (JSONB), <code>_records</code> and
+      <code>_versions</code> (<code>new</code>, <code>changed</code>, <code>absent</code>, <code>reappeared</code>).</dd>
       <dt>Table names and state</dt>
       <dd>Tables are named <code>&lt;source&gt;_&lt;table&gt;</code> in <code>&lt;tenant&gt;_bronze</code>; a source must
       produce exactly the tables it declares. dlt also keeps <code>_dlt_loads</code>, <code>_dlt_version</code> and
       <code>_dlt_pipeline_state</code> there.</dd>
     </dl>
     <h4>How to use it</h4>
-<pre><code>just ingest &lt;tenant&gt;      # load one tenant's enabled sources, outside Dagster
-just ingest all           # every tenant (nothing to do until a source is enabled)</code></pre>
-    <p>Dagster's <code>ingest_&lt;source&gt;</code> assets call the same <code>ingest_source()</code> function.</p>
+<pre><code>just acquire &lt;tenant&gt; [source]   # download into the private cache (paced, guarded)
+just ingest &lt;tenant&gt; [source]    # replay the cache into Bronze: no provider call, no secret
+just refresh &lt;tenant&gt; [source]   # both, as a Dagster run does
+just ingest all                  # every tenant</code></pre>
+    <p>Dagster's <code>ingest_&lt;source&gt;</code> assets call the same <code>refresh_source()</code> function.
+    Source contracts: <a href="contracts/"><code>docs/contracts/</code></a>.</p>
     <p class="where">Where: <a href="../pipelines/src/plumber/sources/contract.py"><code>sources/contract.py</code></a>,
     <a href="../pipelines/src/plumber/sources/registry.py"><code>sources/registry.py</code></a>,
+    <a href="../pipelines/src/plumber/sources/acquire.py"><code>sources/acquire.py</code></a>,
+    <a href="../pipelines/src/plumber/sources/cached.py"><code>sources/cached.py</code></a>,
     <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a>, tenant settings in
     <a href="../pipelines/src/plumber/tenants.py"><code>tenants.py</code></a>.</p>
   </div>
@@ -656,7 +690,7 @@ just ingest all           # every tenant (nothing to do until a source is enable
   <div class="card" id="t-dbt">
     <h3>dbt <small>dbt-core 1.12, dbt-postgres 1.11</small> <span class="tag orch">modelling</span></h3>
     <p>Turns Bronze tables into tested Silver and Gold models. Runs once per tenant, with the tenant
-    passed in as a variable. Phase 0 ships no models, so a build is a no-op.</p>
+    passed in as a variable. No models ship yet (Silver comes with the Phase 2 contract), so a build is a no-op; the Bronze source declarations for the two providers are in place.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Project and profile</dt>
@@ -718,11 +752,11 @@ just dbt &lt;tenant&gt; ls                      # list models and tests</code></
       storage (the <code>dagster</code> database), the run queue (at most 4 runs at once), the run launcher
       and log storage on the <code>dagster_storage</code> volume. Telemetry is off.</dd>
       <dt>Assets and lineage</dt>
-      <dd>An asset is a table Dagster knows how to produce. Each registered source gets a multi-asset,
+      <dd>An asset is a table Dagster knows how to produce. Each source that some tenant enables gets a multi-asset,
       <code>ingest_&lt;source&gt;</code>, producing <code>&lt;source&gt;/&lt;table&gt;</code> (group <code>bronze</code>), the
       same keys dagster-dbt gives the dbt sources, so lineage runs from dlt into dbt without extra mapping.
       <code>dbt_models</code> (<code>@dbt_assets</code>) makes one asset per model, grouped by layer
-      (<code>silver</code>, <code>gold</code>). In Phase 0 there are no sources or models, so no assets.</dd>
+      (<code>silver</code>, <code>gold</code>). Registered sources no tenant enables get no asset; there are no dbt models yet.</dd>
       <dt>Partitions</dt>
       <dd>A <code>StaticPartitionsDefinition</code> built from the tenant files: each partition key is a tenant id
       (none when there are no tenants). Every asset is partitioned, so every run is for exactly one tenant. A
@@ -730,13 +764,15 @@ just dbt &lt;tenant&gt; ls                      # list models and tests</code></
       <dt>Job and schedule</dt>
       <dd>Job <code>pipeline</code> selects all assets; it exists only when there is at least one asset, and
       <code>just pipeline</code> otherwise says there is nothing to run. Each tenant has its own schedule,
-      <code>daily_pipeline_&lt;tenant&gt;</code>, at 06:00 in the tenant's <code>timezone</code>, asking for one
-      run of that tenant's partition; all are stopped by default
-      (<a href="adr/0011-tenant-timezone-and-currency.md">ADR 0011</a>).</dd>
+      <code>scheduled_pipeline_&lt;tenant&gt;</code>, on its <code>schedule.cron</code> (default <code>0 6 * * *</code>) in
+      its <code>timezone</code>, asking for one run of that tenant's partition with a <code>plumber/slot</code> tag
+      (recorded as evidence; provider refresh guards measure actual session starts);
+      stopped unless <code>schedule.enabled: true</code>
+      (<a href="adr/0018-tenant-schedules-and-source-assets.md">ADR 0018</a>).</dd>
       <dt>Run lifecycle</dt>
       <dd>The webserver (or the schedule, via the daemon) creates a queued run; the daemon dequeues it and
       asks the code location to launch it (<code>DefaultRunLauncher</code>); the run executes as a subprocess in
-      <code>dagster-code</code>. The webserver and daemon never hold warehouse credentials.</dd>
+      <code>dagster-code</code>. The webserver and daemon never hold warehouse credentials or provider secrets.</dd>
     </dl>
     <h4>How to use it</h4>
 <pre><code>just pipeline               # one run per tenant through the real queue; waits, prints run links
@@ -754,8 +790,8 @@ just logs dagster-code      # output of the runs themselves</code></pre>
   <div class="card" id="t-cube">
     <h3>Cube <small>1.6.78</small> <span class="tag sem">semantic layer</span></h3>
     <p>Defines metrics once, by name, over Gold, and answers queries about them over a REST
-    API. It is the only way data leaves the platform: new metrics go here, not in MCP code. Phase 0
-    ships no cubes or views: Cube runs normally and serves an empty catalogue.</p>
+    API. It is the only way data leaves the platform: new metrics go here, not in MCP code. No cubes
+    or views ship yet: Cube runs normally and serves an empty catalogue.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Cubes: measures, dimensions, joins</dt>
@@ -904,7 +940,7 @@ $body = @{ query = @{
   -ContentType 'application/json' -Body $body).data</code></pre>
   <p>If the answer is <code>error: Continue wait</code>, send the same request again.</p>
   <h4>What you can query</h4>
-  <p>Nothing yet: Phase 0 ships no cubes or views, so <code>/meta</code> returns an empty list for every
+  <p>Nothing yet: no cubes or views ship, so <code>/meta</code> returns an empty list for every
   valid tenant. Metrics arrive with the Gold models of Phase 3; <code>just metric &lt;tenant&gt;</code> lists
   them.</p>
   <div class="note warn"><b>Playground.</b> Setting <code>CUBE_DEV_MODE=true</code> in <code>.env</code> and running
@@ -927,10 +963,10 @@ $body = @{ query = @{
     <tbody>
       <tr><td>Overview</td><td>timeline of recent runs</td></tr>
       <tr><td>Runs</td><td>every run, with per-step logs and the dlt and dbt output</td></tr>
-      <tr><td>Catalog</td><td>the assets (<code>&lt;source&gt;/*</code> and one per dbt model) and which tenant partitions are materialised; empty in Phase 0</td></tr>
+      <tr><td>Catalog</td><td>the assets (<code>&lt;source&gt;/*</code> for enabled sources and one per dbt model) and which tenant partitions are materialised; acquisition status and request counts are in each materialisation's metadata</td></tr>
       <tr><td>Lineage</td><td>the graph from Bronze (<code>&lt;source&gt;/*</code>) through Silver to Gold</td></tr>
       <tr><td>Jobs</td><td>job <code>pipeline</code> (once any asset exists); launch it for one tenant (partition) or several (a backfill)</td></tr>
-      <tr><td>Automation</td><td>one schedule per tenant, <code>daily_pipeline_&lt;tenant&gt;</code>; each off until you turn it on</td></tr>
+      <tr><td>Automation</td><td>one schedule per tenant, <code>scheduled_pipeline_&lt;tenant&gt;</code>; running if the tenant file enables it, otherwise off until you turn it on</td></tr>
       <tr><td>Deployment</td><td>code location <code>plumber</code> (after adding or removing a tenant, run <code>just reload-tenants</code>) and daemon health</td></tr>
     </tbody>
   </table>
@@ -961,8 +997,8 @@ $body = @{ query = @{
 
   <h3 id="c-layers">How it fits together</h3>
   <ol class="layers">
-    <li><span class="n">1</span><div><b><a href="../.env.example"><code>.env</code></a></b>: secrets, host ports,
-      the MCP tenant and the tenants folder. Git-ignored. <code>just up</code> creates it from
+    <li><span class="n">1</span><div><b><a href="../.env.example"><code>.env</code></a></b>: secrets (including provider
+      keys), host ports, the MCP tenant, the tenants folder and the acquisition cache folder. Git-ignored. <code>just up</code> creates it from
       <code>.env.example</code> and adds any variables it lacks.</div></li>
     <li><span class="n">2</span><div><b><a href="../compose.yaml"><code>compose.yaml</code></a></b> reads
       <code>.env</code> and sets each service's environment, ports and mounts. A service gets a secret only if it
@@ -975,7 +1011,7 @@ $body = @{ query = @{
       private <code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> per tenant, mounted read-only and read at run time by the
       pipelines and by Cube.</div></li>
     <li><span class="n">5</span><div><b>Code and models</b>: source modules, dbt models, Cube data model and
-      MCP tool (no sources, models or views yet).</div></li>
+      MCP tool (two provider sources; no models or views yet).</div></li>
   </ol>
 
   <h3 id="c-env">.env variables</h3>
@@ -993,6 +1029,8 @@ $body = @{ query = @{
       <tr><td><code>CUBE_DEV_MODE</code></td><td><code>false</code></td><td><code>cube</code></td><td><code>true</code> turns on the Playground; it also lets any local client mint a token for any tenant and see private cubes</td></tr>
       <tr><td><code>MCP_TENANT</code></td><td>empty</td><td><code>mcp</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>); empty = unconfigured</td></tr>
       <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code> (no tenant files)</td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder outside the repo</td></tr>
+      <tr><td><code>CACHE_DIR</code></td><td><code>./cache</code> (git- and docker-ignored)</td><td>read-write bind mount into <code>dagster-code</code>, <code>pipelines</code></td><td>private acquisition cache (original downloads, ledger, receipts); point it outside the repo and back it up</td></tr>
+      <tr><td><code>API_FOOTBALL_KEY</code></td><td>empty</td><td><code>dagster-code</code>, <code>pipelines</code></td><td>API-Football key, named by <code>api_key_env</code> in a tenant file; read only while acquiring, never stored</td></tr>
       <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>
       <tr><td><code>DAGSTER_PORT</code></td><td><code>3000</code></td><td>port mapping, <code>dagster-code</code></td><td>host port for the UI; also the run links <code>just pipeline</code> prints</td></tr>
       <tr><td><code>CUBE_PORT</code></td><td><code>4000</code></td><td>port mapping</td><td>host port for Cube's REST API</td></tr>
@@ -1021,6 +1059,8 @@ $body = @{ query = @{
       <tr><td><code>CUBE_API_URL</code></td><td><code>http://cube:4000/cubejs-api/v1</code></td><td><code>mcp</code> service</td></tr>
       <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td><code>localhost:*,127.0.0.1:*,mcp:*</code></td><td><code>mcp</code> service</td></tr>
       <tr><td><code>PLUMBER_TENANTS_DIR</code></td><td><code>/opt/plumber/tenants</code> (Cube: <code>/cube/tenants</code>)</td><td>services that read tenant files</td></tr>
+      <tr><td><code>PLUMBER_CACHE_DIR</code></td><td><code>/opt/plumber/cache</code></td><td><code>x-acquire-env</code> in <a href="../compose.yaml"><code>compose.yaml</code></a></td></tr>
+      <tr><td>Provider pacing and limits</td><td>per source (e.g. Football-Data ≥ 1 s apart, ≤ 2 sessions/week, ≥ 72 h; API-Football ≤ 2/s, daily reserve 500)</td><td>source config defaults; a tenant may tighten, not loosen, provider-imposed limits</td></tr>
       <tr><td><code>PLUMBER_DEFAULTS_FILE</code></td><td><code>/opt/plumber/config/defaults.yaml</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
       <tr><td><code>DAGSTER_WEBSERVER_HOST</code>, <code>_PORT</code></td><td><code>dagster-webserver</code>, 3000</td><td><code>dagster-code</code> (for <code>just pipeline</code>)</td></tr>
       <tr><td><code>DAGSTER_HOME</code>, <code>DBT_PROJECT_DIR</code>, <code>DBT_PROFILES_DIR</code></td><td><code>/opt/dagster/home</code>, <code>/opt/plumber/transform</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
@@ -1043,18 +1083,19 @@ $body = @{ query = @{
       <tr><td><code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> (private)</td><td>pipelines, Dagster, Cube</td><td>which tenants exist, their overrides and sources (<a href="../tenants/README.md">format</a>)</td></tr>
       <tr><td><a href="../pipelines/dagster.yaml"><code>pipelines/dagster.yaml</code></a></td><td>Dagster (all three services)</td><td>storage, run queue, run launcher, logs, telemetry</td></tr>
       <tr><td><a href="../pipelines/workspace.yaml"><code>pipelines/workspace.yaml</code></a></td><td>webserver, daemon</td><td>where the code location is (<code>dagster-code:4266</code>)</td></tr>
-      <tr><td><a href="../pipelines/src/plumber/definitions.py"><code>pipelines/src/plumber/definitions.py</code></a></td><td>dagster-code</td><td>assets, partitions, job, schedule (time and timezone)</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/definitions.py"><code>pipelines/src/plumber/definitions.py</code></a></td><td>dagster-code</td><td>assets, partitions, job, schedules (from each tenant's <code>schedule</code>)</td></tr>
       <tr><td><a href="../pipelines/src/plumber/tenants.py"><code>pipelines/src/plumber/tenants.py</code></a></td><td>pipelines</td><td>tenant and defaults schema, merge, validation</td></tr>
-      <tr><td><a href="../pipelines/src/plumber/sources/registry.py"><code>pipelines/src/plumber/sources/registry.py</code></a></td><td>pipelines</td><td>which source modules are registered (none yet)</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/sources/registry.py"><code>pipelines/src/plumber/sources/registry.py</code></a></td><td>pipelines</td><td>which source modules are registered (<code>football_data</code>, <code>api_football</code>)</td></tr>
       <tr><td><a href="../pipelines/pyproject.toml"><code>pipelines/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for dlt, dbt and Dagster</td></tr>
       <tr><td><a href="../transform/dbt_project.yml"><code>transform/dbt_project.yml</code></a></td><td>dbt</td><td>layers (Silver, Gold), materialisations, grants, hooks</td></tr>
       <tr><td><a href="../transform/profiles.yml"><code>transform/profiles.yml</code></a></td><td>dbt</td><td>warehouse connection, from environment variables</td></tr>
       <tr><td><a href="../transform/macros/generate_schema_name.sql"><code>transform/macros/generate_schema_name.sql</code></a></td><td>dbt</td><td><code>&lt;tenant&gt;_&lt;layer&gt;</code> schema names; tenant and layer validation</td></tr>
       <tr><td><a href="../semantic/cube.js"><code>semantic/cube.js</code></a></td><td>Cube</td><td>token check, tenant to model, queue and cache</td></tr>
-      <tr><td><a href="../semantic/model/"><code>semantic/model/</code></a></td><td>Cube</td><td>cubes, measures, dimensions, joins, views (empty in Phase 0)</td></tr>
+      <tr><td><a href="../semantic/model/"><code>semantic/model/</code></a></td><td>Cube</td><td>cubes, measures, dimensions, joins, views (none yet)</td></tr>
       <tr><td><a href="../serving/src/plumber_mcp/config.py"><code>serving/src/plumber_mcp/config.py</code></a></td><td>mcp</td><td>reads and validates the MCP server's environment</td></tr>
       <tr><td><a href="../serving/pyproject.toml"><code>serving/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for the MCP server</td></tr>
-      <tr><td><a href="../scripts/smoke/compose.smoke.yaml"><code>scripts/smoke/compose.smoke.yaml</code></a>, <a href="../scripts/smoke/smoke.env"><code>smoke.env</code></a></td><td>Docker Compose (<code>just smoke</code>)</td><td>the isolated smoke project and its throwaway settings</td></tr>
+      <tr><td><a href="../scripts/smoke/compose.smoke.yaml"><code>scripts/smoke/compose.smoke.yaml</code></a>, <a href="../scripts/smoke/smoke.env"><code>smoke.env</code></a></td><td>Docker Compose (<code>just smoke</code>)</td><td>the isolated smoke project, its throwaway settings and the fake provider</td></tr>
+      <tr><td><a href="contracts/"><code>docs/contracts/</code></a></td><td>you</td><td>source integration contract and one contract per source (terms, scope, identity, limits)</td></tr>
     </tbody>
   </table>
   </div>
@@ -1065,8 +1106,11 @@ $body = @{ query = @{
   (<a href="adr/0013-tenant-defaults-and-onboarding.md">ADR 0013</a>):</p>
 <pre><code>id: your_tenant_id          # ^[a-z][a-z0-9_]{1,30}$, not starting with pg_; must match the file name
 name: Your tenant name
-timezone: Europe/Dublin     # optional; IANA name; the tenant's daily schedule runs at 06:00 here
+timezone: Europe/Dublin     # optional; IANA name; the schedule's cron runs in it
 currency: EUR               # optional; only EUR is accepted for now (ADR 0011)
+schedule:                   # optional; default cron "0 6 * * *", enabled: false (ADR 0018)
+  cron: "0 18 * * 2,5"
+  enabled: true
 sources: {}                 # registered source name -> settings; empty = load nothing</code></pre>
   <p>Precedence: built-in defaults &lt; <code>config/defaults.yaml</code> &lt; the tenant file; mappings merge key by
   key, lists and scalars replace. Unknown keys and unregistered sources are rejected, and errors never repeat a
@@ -1095,7 +1139,8 @@ sources: {}                 # registered source name -> settings; empty = load n
       <code>&lt;TENANTS_DIR&gt;/&lt;id&gt;.yaml</code> (a private folder, never this repo), edit it, and run <code>just tenants</code>.</li>
     <li><code>just reload-tenants</code>, between runs, so the new partition and schedule appear (it recreates only the
       three Dagster services; <code>just up</code> doesn't notice changed files, and is needed only when
-      <code>TENANTS_DIR</code> itself changes). Do the same after removing a file or changing <code>timezone</code>.
+      <code>TENANTS_DIR</code> itself changes). Do the same after removing a file, changing <code>timezone</code> or
+      <code>schedule</code>, or enabling a source no tenant used before.
       Cube accepts the tenant as soon as the file exists.</li>
     <li><code>just pipeline &lt;id&gt;</code> once a source is enabled or models exist; until then there is nothing to run.</li>
     <li>To serve it over MCP, set <code>MCP_TENANT=&lt;id&gt;</code> and <code>just up</code>.</li>
@@ -1110,13 +1155,15 @@ sources: {}                 # registered source name -> settings; empty = load n
     <li>Add tests on the Gold model's keys, and extend the unit or smoke fixtures if you change a rule.</li>
   </ol>
   <h4>Add a source</h4>
-  <p>A source is a module plus config, with no CLI, ingest or Dagster changes
+  <p>Start from the <a href="contracts/source-integration.md">source integration contract</a> and fill in a contract
+  for the source. A source is a module plus config, with no CLI, ingest or Dagster changes
   (<a href="adr/0014-source-contract.md">ADR 0014</a>): write <code>pipelines/src/plumber/sources/&lt;name&gt;.py</code> with a
-  typed <code>SourceConfig</code>, a <code>build</code> function and a module-level <code>SOURCE = SourceSpec(...)</code>; add
+  typed <code>SourceConfig</code> and a module-level <code>SOURCE</code>: for a provider, <code>cached_source(...)</code> with an
+  <code>Acquisition(run, policy, parse)</code> (<a href="adr/0016-source-acquisition-cache-and-replay.md">ADR 0016</a>),
+  as in <a href="../pipelines/src/plumber/sources/football_data.py"><code>football_data.py</code></a>; add
   it to <code>BUILTIN_SOURCE_MODULES</code> in <a href="../pipelines/src/plumber/sources/registry.py"><code>registry.py</code></a>;
-  declare its Bronze tables in <code>transform/models/bronze/&lt;name&gt;/</code>; enable it in a tenant file. The
-  synthetic fixture <a href="../scripts/smoke/fixtures/sources/plumber_fixtures/synthetic.py"><code>synthetic.py</code></a>
-  is a working example.</p>
+  declare its Bronze tables in <code>transform/models/bronze/&lt;name&gt;/</code>; enable it in a tenant file and run
+  <code>just reload-tenants</code>.</p>
   <h4>Change a port or password</h4>
   <p>Edit <code>.env</code> and run <code>just up</code>. For database role passwords, also run <code>ALTER ROLE</code>
   (see the note under <a href="#c-env">.env variables</a>).</p>
@@ -1131,7 +1178,11 @@ sources: {}                 # registered source name -> settings; empty = load n
     <li>Cube reads <code>&lt;tenant&gt;_gold</code> as <code>cube_reader</code> (refused on Bronze and Silver) and takes the
       tenant only from a signed token; a query can't name a tenant.</li>
     <li>dlt and dbt write as <code>plumber</code>. Only <code>dagster-code</code> and the one-off <code>pipelines</code>
-      service hold its password; the Dagster webserver and daemon don't.</li>
+      service hold its password, provider secrets and the cache mount; the Dagster webserver and daemon,
+      Cube and the MCP server don't. Secrets are sent to providers but never written to the cache, logs or
+      Bronze, and replay runs without them.</li>
+    <li>Raw provider data stays private: the cache (<code>CACHE_DIR</code>) and Bronze, never the repo, images
+      or tests. Provider terms and request limits are in <a href="contracts/"><code>docs/contracts/</code></a>.</li>
     <li>Tenant files are private (outside the repo) and hold no secrets; config errors never echo values.</li>
     <li>Every port is bound to <code>127.0.0.1</code>. Nothing uses TLS, and the Dagster UI and the MCP endpoint
       have no login: fine on a laptop, not for hosting.</li>
@@ -1142,7 +1193,7 @@ sources: {}                 # registered source name -> settings; empty = load n
 </section>
 
 <footer>
-  Describes Plumber at v0.1 Phase 0 (platform reset), 30 November 2026. Shorter text version:
+  Describes Plumber at v0.1 Phase 1 (sources to Bronze), 30 November 2026. Shorter text version:
   <a href="architecture.md"><code>docs/architecture.md</code></a>. Decisions:
   <a href="adr/"><code>docs/adr/</code></a>. When the code and this page disagree, the code is right; please
   fix the page.

@@ -5,17 +5,21 @@ for one partition loads that tenant's enabled sources into Bronze with dlt, then
 tests its dbt models (Silver, Gold). Adding a tenant file needs a code location reload.
 
 What: build_definitions() turns tenants, registered sources and a dbt project into a Dagster
-    `Definitions`: a static tenant partition set, one ingest multi-asset per registered source
-    (one asset per Bronze table), the dbt assets (every model in transform/, dbt tests as
-    asset checks), the `pipeline` job and one `daily_pipeline_<tenant>` schedule per tenant
-    (06:00 in the tenant's timezone). Pieces with nothing to do are left out: no registered
-    sources means no ingest assets, a dbt project without models means no dbt assets, no
-    assets means no job (and so no schedules), no tenants means no partitions or schedules.
+    `Definitions`: a static tenant partition set, one ingest multi-asset per source that at
+    least one tenant enables (one asset per Bronze table), the dbt assets (every model in
+    transform/, dbt tests as asset checks), the `pipeline` job and one
+    `scheduled_pipeline_<tenant>` schedule per tenant (its `schedule.cron`, in its timezone,
+    running only if `schedule.enabled`). An ingest run of a source with an acquisition step
+    is a refresh (acquire, then replay the cache) unless the run is tagged
+    `plumber/mode=replay`. Pieces with nothing to do are left out: no enabled sources means
+    no ingest assets, a dbt project without models means no dbt assets, no assets means no
+    job (and so no schedules), no tenants means no partitions or schedules.
     `defs` is the object the code server loads, built from the environment at import.
 Why: orchestration with lineage from Bronze to Gold, partitions per tenant, a UI and a
     schedule (docs/adr/0008-orchestration-dagster.md, docs/adr/0011 per-tenant schedules,
-    docs/adr/0012-medallion-schemas.md layers). Assets wrap the same functions as the CLI
-    (ingest_source, the tenant dbt var) so there is one code path. Built by a function so
+    docs/adr/0012-medallion-schemas.md layers, docs/adr/0016 acquisition and replay,
+    docs/adr/0018 schedules and source assets). Assets wrap the same functions as the CLI
+    (refresh_source, the tenant dbt var) so there is one code path. Built by a function so
     tests can build it from fixtures (docs/adr/0015-test-isolation-and-empty-catalogue.md).
 Component: Dagster code location. Imported by the dagster-code service (plumber-pipelines
     image), which serves it over gRPC on port 4266 to dagster-webserver and dagster-daemon
@@ -27,7 +31,7 @@ Used by: compose.yaml dagster-code `dagster code-server start ... -m plumber.def
     plumber/cli.py (`plumber pipeline` checks the job exists); pipelines/tests/
     test_definitions.py. Runs are requested from the UI, by `just pipeline`
     (plumber/orchestrate.py over GraphQL), by the smoke test (over GraphQL) or by a schedule.
-Uses: plumber.tenants, plumber.sources (registry), plumber.ingest (ingest_source),
+Uses: plumber.tenants, plumber.sources (registry), plumber.ingest (refresh_source),
     plumber.transform (dbt_vars), the dbt project in transform/ (DBT_PROJECT_DIR, default
     /opt/plumber/transform; profiles via DBT_PROFILES_DIR), env vars WAREHOUSE_* and
     DBT_ENV_SECRET_WAREHOUSE_PASSWORD (read by dlt and dbt during runs).
@@ -38,6 +42,7 @@ Uses: plumber.tenants, plumber.sources (registry), plumber.ingest (ingest_source
 import json
 import os
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +50,9 @@ import dagster as dg
 from dagster_dbt import DagsterDbtTranslator, DbtCliResource, DbtProject, dbt_assets
 from dlt.common.destination import Destination
 
-from plumber.ingest import ingest_source
+from plumber.ingest import refresh_source
+from plumber.sources.acquire import summary
+from plumber.sources.cache import iso, parse_iso
 from plumber.sources import SourceRegistry, SourceSpec, default_registry
 from plumber.tenants import Tenant, load_tenant, load_tenants
 from plumber.transform import dbt_vars
@@ -53,8 +60,13 @@ from plumber.transform import dbt_vars
 # Job name. Also the default of `plumber pipeline --job` (cli.py) and the pipelineName used by
 # scripts/smoke/smoke_test.py.
 PIPELINE_JOB = "pipeline"
-# Prefix of every schedule name: daily_pipeline_<tenant id>.
-DAILY_SCHEDULE_PREFIX = "daily_pipeline_"
+# Prefix of every schedule name: scheduled_pipeline_<tenant id>.
+SCHEDULE_PREFIX = "scheduled_pipeline_"
+# Run tags read by the ingest assets: `replay` skips acquisition (cache-only); `slot` is the
+# scheduled time, recorded on the session as evidence. The provider refresh guard measures
+# actual session start times, so a delayed or hand-set slot can't shorten its gap.
+MODE_TAG = "plumber/mode"
+SLOT_TAG = "plumber/slot"
 # Dagster group of the ingest assets; dbt models are grouped by their layer folder.
 BRONZE_GROUP = "bronze"
 
@@ -106,7 +118,25 @@ def ingest_asset(
         if config is None:
             context.log.info(f"{tenant.id}: source {spec.name} not enabled, nothing to load")
             return
-        result = ingest_source(tenant, spec, config, destination() if destination else None)
+        tags = context.run.tags
+        slot = parse_iso(tags[SLOT_TAG]) if tags.get(SLOT_TAG) else None
+        refreshed = refresh_source(
+            tenant, spec, config, destination() if destination else None, slot=slot,
+            acquire=tags.get(MODE_TAG) != "replay",
+        )
+        result, receipt = refreshed.ingest, refreshed.acquisition
+        extra: dict[str, Any] = {}
+        if receipt is not None:
+            line = f"{tenant.id}: {spec.name} acquisition: {summary(receipt)}"
+            if receipt["status"] == "complete_with_gaps":
+                context.log.warning(line)  # a reported partial outcome, not a failure
+            else:
+                context.log.info(line)
+            extra = {"acquisition": receipt["status"], "requests": receipt["requests"],
+                     "missing_scopes": receipt["scopes"]["missing"]}
+        if result.receipt:
+            extra.update(replay_versions=result.receipt["versions"],
+                         replay_missing_scopes=result.receipt["missing_scopes"])
         for table in spec.tables:
             name = spec.bronze_table(table.name)
             yield dg.MaterializeResult(
@@ -116,8 +146,16 @@ def ingest_asset(
                     "table": name,
                     "rows_loaded": result.loaded[name],
                     "rows_total": result.totals[name],
+                    **extra,
                 },
             )
+        # Bronze is loaded either way; a failed acquisition (an error, or a session that
+        # ended stopped or interrupted) or replay errors then fail the run. A guard deferral
+        # and reported gaps don't.
+        if refreshed.error is not None:
+            raise refreshed.error
+        if result.errors:
+            raise RuntimeError(f"{spec.name} replay errors: {'; '.join(result.errors[:5])}")
 
     return _ingest
 
@@ -168,27 +206,31 @@ def dbt_models_asset(
 # --- Schedules ---------------------------------------------------------------------
 
 
-def daily_pipeline_schedule(tenant: Tenant, job: Any) -> dg.ScheduleDefinition:
-    """The daily schedule for one tenant: 06:00 in the tenant's own timezone (ADR 0011)."""
-    # One schedule per tenant so "06:00" means the tenant's morning; Dagster handles daylight
-    # saving. Ships STOPPED: nothing runs until it is switched on in the UI (ADR 0008).
+def tenant_schedule(tenant: Tenant, job: Any) -> dg.ScheduleDefinition:
+    """One tenant's schedule: its `schedule.cron` in its own timezone (Dagster handles daylight
+    saving). Running from the start only if `schedule.enabled` (ADR 0018); otherwise it ships
+    STOPPED and can be switched on in the UI."""
+    cfg = tenant.schedule
 
     @dg.schedule(
-        name=f"{DAILY_SCHEDULE_PREFIX}{tenant.id}",
+        name=f"{SCHEDULE_PREFIX}{tenant.id}",
         job=job,
-        cron_schedule="0 6 * * *",
+        cron_schedule=cfg.cron,
         execution_timezone=tenant.timezone,
-        default_status=dg.DefaultScheduleStatus.STOPPED,
-        description=(
-            f"Daily run for {tenant.id} at 06:00 {tenant.timezone}. "
-            "Off by default; turn on in the UI."
-        ),
+        default_status=(dg.DefaultScheduleStatus.RUNNING if cfg.enabled
+                        else dg.DefaultScheduleStatus.STOPPED),
+        description=f"Pipeline for {tenant.id} at '{cfg.cron}' ({tenant.timezone}).",
     )
     def _schedule(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
-        # run_key is unique per tenant and local day, so a re-evaluated tick doesn't launch
-        # a duplicate run.
-        day = context.scheduled_execution_time.strftime("%Y-%m-%d")
-        return dg.RunRequest(run_key=f"{tenant.id}-{day}", partition_key=tenant.id)
+        # run_key is unique per tenant and tick, so a re-evaluated tick doesn't launch a
+        # duplicate run. The slot tag records which tick a session belongs to; the refresh
+        # guard itself uses actual start times (and waits briefly for launch jitter).
+        tick: datetime = context.scheduled_execution_time
+        return dg.RunRequest(
+            run_key=f"{tenant.id}-{tick.strftime('%Y-%m-%dT%H:%M')}",
+            partition_key=tenant.id,
+            tags={SLOT_TAG: iso(tick), "plumber/trigger": "schedule"},
+        )
 
     return _schedule
 
@@ -212,8 +254,13 @@ def build_definitions(
     # One partition key per tenant id; a static set keeps the list visible and validated.
     partitions = dg.StaticPartitionsDefinition(sorted(tenants))
 
+    # Only sources some tenant enables: a registered but unused source adds no asset, job or
+    # network call. Enabling a source for the first time therefore needs a reload, like a new
+    # tenant file.
+    enabled = {name for t in tenants.values() for name in t.enabled_sources}
     assets: list[dg.AssetsDefinition] = [
-        ingest_asset(spec, partitions, load, destination) for spec in registry.specs()
+        ingest_asset(spec, partitions, load, destination)
+        for spec in registry.specs() if spec.name in enabled
     ]
     resources: dict[str, Any] = {}
     project = DbtProject(project_dir=str(dbt_project_dir))
@@ -223,8 +270,8 @@ def build_definitions(
         resources["dbt"] = DbtCliResource(project_dir=project)
 
     if not assets:
-        # Nothing to run yet (Phase 0 production: no sources, no models). No job means no
-        # schedules either; `plumber pipeline` reports that there is nothing to run.
+        # Nothing to run (no enabled source, no dbt model). No job means no schedules either;
+        # `plumber pipeline` reports that there is nothing to run.
         return dg.Definitions()
 
     # All assets for one partition; Dagster orders them by dependency (Bronze before dbt).
@@ -234,7 +281,7 @@ def build_definitions(
         selection=dg.AssetSelection.all(),
         description="Load Bronze, then build and test dbt models, for one tenant (partition).",
     )
-    schedules = [daily_pipeline_schedule(t, job) for _, t in sorted(tenants.items())]
+    schedules = [tenant_schedule(t, job) for _, t in sorted(tenants.items())]
     return dg.Definitions(assets=assets, jobs=[job], schedules=schedules, resources=resources)
 
 

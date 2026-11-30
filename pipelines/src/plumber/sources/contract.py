@@ -9,6 +9,9 @@ What: the types a source module uses to describe itself to the platform:
     - SourceContext: what the platform tells the source at run time (tenant id, timezone).
     - SourceSpec: the whole declaration: name, description, config model, tables and the
       `build` function that returns the dlt source.
+    - Acquisition / AcquisitionPolicy: an optional step that downloads provider responses
+      into a private cache, separate from `build`, which then replays the cache
+      (docs/adr/0016-source-acquisition-cache-and-replay.md).
 Why: a new source is a module plus tenant config, with no edits to the CLI, the ingest code or
     the Dagster asset code (docs/adr/0014-source-contract.md).
     Names are validated here, independently of tenant ids, because they become Postgres
@@ -29,6 +32,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
@@ -85,10 +89,59 @@ class SourceConfig(BaseModel):
 
 @dataclass(frozen=True)
 class SourceContext:
-    """What the platform passes to a source's build function at run time."""
+    """What the platform passes to a source's build function at run time.
+
+    cache_root, receipt and loaded_keys are for sources with an acquisition step (ADR 0016):
+    the private cache to replay from, a dict the replay fills with its counts, and a lookup
+    of key values already in a Bronze table (so content-addressed rows aren't re-sent).
+    """
 
     tenant_id: str
     timezone: str
+    cache_root: Path | None = None
+    receipt: dict[str, Any] = field(default_factory=dict)
+    loaded_keys: Callable[[str, str], set[str]] | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class AcquisitionPolicy:
+    """Pacing, retry, quota and refresh-guard limits for one source's provider requests.
+
+    max_sessions_per_iso_week / min_hours_between_sessions limit acquisition sessions
+    provider-wide (every tenant, CLI and Dagster alike), measured between actual session
+    start times; None means no such limit. If the next allowed start is at most
+    max_guard_wait_seconds away, acquisition waits for it instead of deferring (absorbs
+    scheduler jitter between equally spaced ticks; it never shortens the gap).
+    max_requests_per_session counts every attempt of a session, resumed runs included.
+    quota_remaining_header names a response header with the provider's remaining daily
+    allowance; acquisition stops when it reaches quota_reserve.
+    """
+
+    min_interval_seconds: float
+    max_attempts: int = 3
+    max_retry_wait_seconds: float = 120.0
+    retry_statuses: tuple[int, ...] = (403, 429, 500, 502, 503, 504)
+    max_requests_per_session: int | None = None
+    quota_remaining_header: str | None = None
+    quota_reserve: int = 0
+    max_sessions_per_iso_week: int | None = None
+    min_hours_between_sessions: float | None = None
+    max_guard_wait_seconds: float = 0.0
+    resume_window_hours: float = 24.0
+    timeout_seconds: float = 60.0
+
+
+@dataclass(frozen=True)
+class Acquisition:
+    """The optional acquisition step of a source: download provider responses into the
+    private cache. `run(config, ctx)` plans and fetches through ctx (plumber.sources.acquire
+    .AcquireContext); `policy(config)` gives its limits; `parse(meta, body)` validates a
+    response and splits it into records (plumber.sources.cached.Parsed), both when it is
+    fetched and when the cache is replayed. Replay (`build`) never calls `run`."""
+
+    run: Callable[[Any, Any], None] = field(repr=False)
+    policy: Callable[[Any], AcquisitionPolicy] = field(repr=False)
+    parse: Callable[[Any, bytes], Any] = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -113,6 +166,8 @@ class SourceSpec:
 
     build(config, context) returns a dlt source whose resources are named exactly
     `<name>_<table>` for each TableSpec, so the platform can name, count and check them.
+    acquisition, if set, downloads provider data into the private cache; build then only
+    replays that cache and must make no provider request (ADR 0016).
     """
 
     name: str
@@ -120,6 +175,7 @@ class SourceSpec:
     config_model: type[SourceConfig]
     tables: tuple[TableSpec, ...]
     build: Callable[[Any, SourceContext], Any] = field(repr=False)
+    acquisition: Acquisition | None = None
 
     def __post_init__(self) -> None:
         check_name("source", self.name, SOURCE_NAME_PATTERN)

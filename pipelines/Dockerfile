@@ -71,9 +71,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Non-root runtime user (uid 1000). /opt/dagster/storage is the mount point of the
 # dagster_storage volume (run logs, step outputs; see local_artifact_storage and
 # compute_logs in dagster.yaml), so the user must own it to write there.
+# /opt/plumber/cache is the mount point of the acquisition cache (compose.yaml CACHE_DIR, or
+# the smoke stack's named volume, which copies this folder's ownership when first mounted).
 RUN useradd --create-home --uid 1000 plumber \
- && mkdir -p /opt/dagster/home /opt/dagster/storage \
- && chown plumber:plumber /opt/dagster/home /opt/dagster/storage
+ && mkdir -p /opt/dagster/home /opt/dagster/storage /opt/plumber/cache \
+ && chown plumber:plumber /opt/dagster/home /opt/dagster/storage /opt/plumber/cache
 WORKDIR /opt/plumber/pipelines
 
 # Runtime: locked dependencies first (cached layer), then our code.

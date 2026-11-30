@@ -6,8 +6,8 @@ The Cube semantic layer: metrics defined once, queried per tenant. Built into th
 | Path | What |
 |---|---|
 | `cube.js` | Tenancy: the API token's `tenant` picks the schema; unknown or invalid tenants are refused. |
-| `model/cubes/` | Private cubes over `<tenant>_gold` tables. Empty in Phase 0. |
-| `model/views/` | Public views: the only members API clients and the MCP server see. Empty in Phase 0. |
+| `model/cubes/` | Private cubes over `<tenant>_gold` tables. Empty until Gold models and metrics exist (Phase 3). |
+| `model/views/` | Public views: the only members API clients and the MCP server see. Empty until Gold models and metrics exist (Phase 3). |
 | `tools/` | `token.js` (API token for a tenant), `query.js` (catalogue, or one metric by period). |
 
 ```powershell

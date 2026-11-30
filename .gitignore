@@ -65,3 +65,6 @@ desktop.ini
 
 # Local agent settings
 .claude/settings.local.json
+
+# Private acquisition cache (default CACHE_DIR); never committed.
+/cache/

@@ -17,8 +17,10 @@ just dbt <tenant> test --select gold    # any dbt command and flags
 | `macros/grant_gold_usage.sql` | Lets `cube_reader` use the tenant's Gold schema, and nothing else. |
 | `tests/` | Singular data tests (results would go to `<tenant>_audit`). |
 
-Phase 0 ships no models (the folders hold `.gitkeep` files): a build is a no-op. Silver
-models come with the Phase 2 cleaning contract, Gold with the Phase 3 methodology. The test
+No models ship yet: a build is a no-op. `models/bronze/` declares the Football-Data and
+API-Football Bronze tables (declarations only, without data tests, since tenants without
+those sources run `dbt build` too). Silver models come with the Phase 2 cleaning contract,
+Gold with the Phase 3 methodology. The test
 images overlay synthetic models from `scripts/smoke/fixtures/transform/` onto a copy of this
 project to exercise the macros and layer config; they are never added here.
 

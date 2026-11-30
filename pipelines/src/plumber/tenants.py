@@ -52,6 +52,9 @@ from plumber.sources.contract import SOURCE_NAME_PATTERN
 # semantic/cube.js, serving/src/plumber_mcp/config.py and scripts/smoke/smoke_test.py (other
 # languages and processes); tests/test_tenant_id_rule.py fails if any of them differs.
 TENANT_ID_PATTERN = r"^[a-z][a-z0-9_]{1,30}$"
+# A 5-field cron expression (minute hour day-of-month month day-of-week); Dagster checks it
+# fully when it builds the schedule.
+CRON_PATTERN = r"^[0-9A-Za-z*/,\-]+( [0-9A-Za-z*/,\-]+){4}$"
 # Where compose.yaml mounts the tenants folder in the plumber-pipelines containers.
 DEFAULT_TENANTS_DIR = "/opt/plumber/tenants"
 # Where pipelines/Dockerfile copies config/defaults.yaml.
@@ -97,6 +100,14 @@ def _check_currency(value: str) -> str:
     return value
 
 
+class ScheduleConfig(_Strict):
+    """When the tenant's pipeline runs: a 5-field cron in the tenant's timezone, and whether
+    the Dagster schedule starts switched on (docs/adr/0018-tenant-schedules-and-source-assets.md)."""
+
+    cron: str = Field(default="0 6 * * *", pattern=CRON_PATTERN)
+    enabled: bool = False
+
+
 class PlatformDefaults(_Strict):
     """config/defaults.yaml: what every tenant gets unless its own file says otherwise.
 
@@ -106,6 +117,7 @@ class PlatformDefaults(_Strict):
 
     timezone: str = "UTC"
     currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+    schedule: ScheduleConfig = ScheduleConfig()
     source_defaults: dict[str, dict[str, Any]] = {}
 
     @field_validator("timezone")
@@ -122,7 +134,7 @@ class PlatformDefaults(_Strict):
 class Tenant(_Strict):
     """One tenant, after merging its file over the platform defaults.
 
-    `timezone` sets when the tenant's daily schedule runs (06:00 local time; definitions.py).
+    `timezone` is the timezone of the tenant's `schedule` cron (definitions.py).
     `currency` must be EUR for now (docs/adr/0011-tenant-timezone-and-currency.md).
     `sources` maps a registered source name to its validated settings (a SourceConfig
     subclass from that source's module).
@@ -132,6 +144,7 @@ class Tenant(_Strict):
     name: str = Field(min_length=1)
     timezone: str
     currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+    schedule: ScheduleConfig = ScheduleConfig()
     sources: dict[str, SourceConfig] = {}
 
     SUPPORTED_CURRENCIES: ClassVar[frozenset[str]] = SUPPORTED_CURRENCIES
@@ -259,7 +272,8 @@ def build_tenant(
 ) -> Tenant:
     """Merge one tenant's settings over the defaults and validate them. `origin` names the
     file in error messages."""
-    merged = deep_merge({"timezone": defaults.timezone, "currency": defaults.currency}, data)
+    merged = deep_merge({"timezone": defaults.timezone, "currency": defaults.currency,
+                         "schedule": defaults.schedule.model_dump()}, data)
 
     raw_sources = merged.get("sources")
     if raw_sources is None:

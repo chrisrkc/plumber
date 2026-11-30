@@ -18,6 +18,16 @@ observer: it shares no code with the services it checks.
      catalogue; an MCP server over it says no metrics exist; an MCP server with no tenant
      says no tenant is configured.
  10. Running the pipeline again changes nothing (idempotent loads).
+ 11. Source acquisition (smoke_beta's provider sources against the fake provider): run 1
+     downloads exactly the expected requests into the smoke cache, Bronze holds JSONB
+     payloads and versions that reconcile to the fake data and the cached blobs, a gap is
+     recorded, an empty list is kept as partial evidence but not reused, only a sanitized
+     account summary is kept, and no secret is stored; run 2 is held by the Football-Data
+     refresh guard, fetches the incomplete list again and records the API correction as
+     one new version; a replay-only run makes no provider request and changes nothing; the
+     provider locks persist and every session has its own id; with the plan downgraded
+     below the quota reserve, acquisition stops, the cache is still replayed, and the run
+     fails visibly.
 
 Exits non-zero if any check fails.
 
@@ -40,10 +50,14 @@ Uses:
   - Tables of the synthetic fixtures: <tenant>_bronze.synthetic_items and
     synthetic_observations (dlt), <tenant>_silver.slv_synthetic__items/observations and
     <tenant>_gold.fct_synthetic_observations (dbt), view `synthetic` in Cube.
+  - The fake provider (FAKE_PROVIDER_URL, /_stats) and the smoke cache volume, read-only
+    (SMOKE_CACHE_DIR); SMOKE_API_KEY, the throwaway key, to prove it is stored nowhere.
   - Python packages from scripts/smoke/pyproject.toml: httpx, pyjwt, psycopg, mcp.
 """
 
 import asyncio
+import hashlib
+import json
 import os
 import re
 import sys
@@ -88,6 +102,22 @@ SHORT_METRIC = "observed_amount"
 TIME_DIM = "synthetic.observed_on"
 CENT = Decimal("0.01")
 LEGACY_LAYERS = ("raw", "staging", "intermediate", "marts")
+# Source acquisition: the fixture tenant whose provider sources point at the fake provider,
+# and what the fake serves (scripts/smoke/fixtures/providers/fake_provider.py and
+# fixtures/tenants/smoke_beta.yaml): 2 divisions/leagues x 2 seasons, 12 matches each, one
+# completed-season detail never returned, one current-season detail corrected on refetch.
+FAKE_PROVIDER_URL = os.environ.get("FAKE_PROVIDER_URL", "http://fake-provider:8080")
+CACHE_DIR = Path(os.environ.get("SMOKE_CACHE_DIR", "/opt/plumber/cache"))
+API_KEY = os.environ["SMOKE_API_KEY"]
+SOURCE_TENANT = "smoke_beta"
+SOURCES = ("football_data", "api_football")
+SOURCE_TABLES = ("fetches", "snapshots", "payloads", "records", "versions")
+SCOPES, MATCHES, TEAMS = 2 * 2, 12, 4
+# Completed-season team list the fake provider answers empty the first time.
+EMPTY_TEAMS_KEY = "teams/league=9002/season=2024"
+EMPTY_TEAMS_SCOPE = "team|league=9002/season=2024"
+SAFE_STATUS_KEYS = {"plan", "subscription_active", "subscription_end", "requests_current",
+                    "requests_limit_day"}
 
 LAUNCH = """
 mutation Launch($executionParams: ExecutionParams!) {
@@ -161,9 +191,11 @@ def cube_total(http: httpx.Client, tenant: str) -> Decimal:
     return Decimal(str(rows[0][METRIC] or 0)).quantize(CENT)
 
 
-def run_pipeline(http: httpx.Client, tenant_ids: list[str]) -> dict[str, str]:
+def run_pipeline(http: httpx.Client, tenant_ids: list[str],
+                 tags: dict[str, str] | None = None) -> dict[str, str]:
     """Submit one `pipeline` run per tenant through Dagster's GraphQL API; wait for all."""
     run_ids: dict[str, str] = {}
+    extra = [{"key": k, "value": v} for k, v in (tags or {}).items()]
     for tenant in tenant_ids:
         params = {
             "selector": {
@@ -176,6 +208,7 @@ def run_pipeline(http: httpx.Client, tenant_ids: list[str]) -> dict[str, str]:
                 "tags": [
                     {"key": "dagster/partition", "value": tenant},
                     {"key": "plumber/trigger", "value": "smoke"},
+                    *extra,
                 ]
             },
         }
@@ -395,6 +428,170 @@ def host_origin_checks(results: Results, http: httpx.Client) -> None:
                   f"HTTP {bad_origin.status_code}")
 
 
+# --- source acquisition --------------------------------------------------------------------
+
+def provider_stats(http: httpx.Client) -> dict[str, int]:
+    return http.get(f"{FAKE_PROVIDER_URL}/_stats").json()
+
+
+def source_state(conn: psycopg.Connection) -> dict[str, object]:
+    """Row counts of every provider-source Bronze table, version changes and a digest of the
+    version ids (stable ids must give the same digest after a replay)."""
+    schema = f"{SOURCE_TENANT}_bronze"
+    state: dict[str, object] = {}
+    for src in SOURCES:
+        for table in SOURCE_TABLES:
+            state[f"{src}.{table}"] = count(conn, schema, f"{src}_{table}")
+        versions = sql.Identifier(schema, f"{src}_versions")
+        state[f"{src}.changes"] = dict(conn.execute(
+            sql.SQL("select change, count(*) from {} group by 1").format(versions)).fetchall())
+        state[f"{src}.ids"] = conn.execute(sql.SQL(
+            "select md5(string_agg(version_id, ',' order by version_id)) from {}"
+        ).format(versions)).fetchone()[0]
+    return state
+
+
+def latest_receipt(source: str, kind: str) -> dict:
+    folder = CACHE_DIR / "tenants" / SOURCE_TENANT / source / "receipts"
+    paths = sorted(folder.glob(f"*-{kind}.json"))
+    return json.loads(paths[-1].read_text()) if paths else {}
+
+
+def first_source_checks(results: Results, conn: psycopg.Connection, stats: dict,
+                        state: dict) -> None:
+    schema = f"{SOURCE_TENANT}_bronze"
+    # API requests: status + one per league + teams and fixtures per league-season + one
+    # detail batch per league-season (12 fixtures fit in one batch of 20).
+    api_expected = 1 + 2 + 2 * SCOPES + SCOPES
+    results.check("sources: run 1 made exactly the expected provider requests",
+                  stats["football_data"] == SCOPES and stats["api_football"] == api_expected
+                  and stats["other"] == 0, str(stats))
+    results.check("football_data: one record and one new version per CSV row",
+                  state["football_data.snapshots"] == SCOPES
+                  and state["football_data.records"] == SCOPES * MATCHES
+                  and state["football_data.changes"] == {"new": SCOPES * MATCHES},
+                  f"{state['football_data.records']} records")
+    # Every team list but the empty one, every fixture, every detail but the missing one.
+    api_new = 2 + (SCOPES - 1) * TEAMS + SCOPES * MATCHES + (SCOPES * MATCHES - 1)
+    results.check("api_football: versions for leagues, teams, fixtures and details",
+                  state["api_football.changes"] == {"new": api_new},
+                  str(state["api_football.changes"]))
+    gaps = conn.execute(sql.SQL("select count(*) from {} where issues::text like %s").format(
+        sql.Identifier(schema, "api_football_snapshots")), ("%missing ids%",)).fetchone()[0]
+    results.check("api_football: the unreturned fixture detail is recorded as a gap",
+                  gaps == 1, f"{gaps} snapshot(s)")
+    partial = conn.execute(sql.SQL(
+        "select f.outcome, f.sha256 is not null, s.valid from {} f join {} s "
+        "on s.snapshot_id = f.fetch_id where f.logical_key = %s").format(
+        sql.Identifier(schema, "api_football_fetches"),
+        sql.Identifier(schema, "api_football_snapshots")), (EMPTY_TEAMS_KEY,)).fetchall()
+    replay = latest_receipt("api_football", "replay")
+    results.check("api_football: an empty list is kept as partial evidence and stays a gap",
+                  partial == [("partial", True, True)]
+                  and EMPTY_TEAMS_SCOPE in replay.get("missing_scope_list", []),
+                  f"{partial}, replay missing {replay.get('missing_scopes')}")
+    status = latest_receipt("api_football", "acquire").get("notes", {}).get("provider_status")
+    results.check("api_football: only a sanitized account summary is kept",
+                  isinstance(status, dict) and set(status) == SAFE_STATUS_KEYS
+                  and status.get("subscription_active") is True, str(sorted(status or {})))
+    types = conn.execute(
+        "select distinct data_type from information_schema.columns where table_schema = %s "
+        "and column_name in ('payload', 'envelope', 'params', 'labels', 'quota', 'issues')",
+        (schema,)).fetchall()
+    results.check("sources: nested columns are JSONB", types == [("jsonb",)], str(types))
+    csv_types = conn.execute(sql.SQL(
+        "select distinct jsonb_typeof(value) from {}, jsonb_each(payload)").format(
+        sql.Identifier(schema, "football_data_payloads"))).fetchall()
+    results.check("football_data: CSV values are kept as original strings",
+                  csv_types == [("string",)], str(csv_types))
+
+    leaks = 0
+    for src in SOURCES:
+        for table in SOURCE_TABLES:
+            leaks += conn.execute(sql.SQL("select count(*) from {} t where t::text like %s").format(
+                sql.Identifier(schema, f"{src}_{table}")), (f"%{API_KEY}%",)).fetchone()[0]
+    files = [p for p in CACHE_DIR.rglob("*") if p.is_file()]
+    leaks += sum(API_KEY.encode() in p.read_bytes() for p in files)
+    results.check("sources: the API key is stored nowhere (Bronze or cache)", leaks == 0,
+                  f"{len(files)} cache files scanned")
+    bad = 0
+    shas = 0
+    for src in SOURCES:
+        for (sha,) in conn.execute(sql.SQL("select distinct sha256 from {}").format(
+                sql.Identifier(schema, f"{src}_snapshots"))).fetchall():
+            shas += 1
+            blob = CACHE_DIR / "tenants" / SOURCE_TENANT / src / "blobs" / "sha256" / sha[:2] / sha
+            bad += not (blob.is_file() and hashlib.sha256(blob.read_bytes()).hexdigest() == sha)
+    results.check("cache: every Bronze snapshot's original bytes are cached and verified",
+                  shas > 0 and bad == 0, f"{shas} blobs, {bad} bad")
+
+
+def second_source_checks(results: Results, before: dict, after: dict, stats1: dict,
+                         stats2: dict) -> None:
+    results.check("football_data: run 2 held by the refresh guard (no request)",
+                  stats2["football_data"] == stats1["football_data"]
+                  and latest_receipt("football_data", "acquire").get("status") == "blocked",
+                  str(latest_receipt("football_data", "acquire").get("next_due")))
+    fd = [k for k in before if k.startswith("football_data.")]
+    results.check("football_data: Bronze unchanged after the guarded run",
+                  all(before[k] == after[k] for k in fd))
+    # status + leagues + current-season teams and fixtures + current details + the gap retry
+    # + the completed-season team list that was empty (partial) in run 1.
+    api_expected = 1 + 2 + 2 * 2 + 2 + 1 + 1
+    results.check("api_football: run 2 refreshes the current season and retries the gaps",
+                  stats2["api_football"] - stats1["api_football"] == api_expected,
+                  f"{stats2['api_football'] - stats1['api_football']} requests")
+    b, a = before["api_football.changes"], after["api_football.changes"]
+    results.check("api_football: the provider's correction is exactly one new version",
+                  a.get("changed", 0) == b.get("changed", 0) + 1
+                  and {k: v for k, v in a.items() if k not in ("changed", "new")}
+                  == {k: v for k, v in b.items() if k not in ("changed", "new")}, str(a))
+    replay = latest_receipt("api_football", "replay")
+    results.check("api_football: the incomplete list is fetched again and completes",
+                  a.get("new") == b.get("new", 0) + TEAMS
+                  and EMPTY_TEAMS_SCOPE not in replay.get("missing_scope_list", []),
+                  f"new {b.get('new')} -> {a.get('new')}")
+
+
+def cache_checks(results: Results) -> None:
+    locks, sessions, ids, ledgers = [], 0, set(), 0
+    for src in SOURCES:
+        locks.append((CACHE_DIR / "providers" / src / "acquire.lock").is_file())
+        for path in (CACHE_DIR / "providers" / src / "sessions").glob("*.json"):
+            sessions += 1
+            ids.add(json.loads(path.read_text())["session_id"])
+        folder = CACHE_DIR / "tenants" / SOURCE_TENANT / src / "ledger"
+        ledgers += len(list(folder.glob("*.jsonl")))
+    results.check("cache: provider lock files persist (flock) and every session has its own "
+                  "id and ledger", all(locks) and sessions == len(ids) == ledgers,
+                  f"locks {locks}, {sessions} sessions, {ledgers} ledgers")
+
+
+def downgrade_checks(results: Results, conn: psycopg.Connection, http: httpx.Client,
+                     before: dict) -> None:
+    """Plan downgraded below the quota reserve: acquisition stops after /status, the cache is
+    still replayed into Bronze, and the run fails visibly."""
+    http.get(f"{FAKE_PROVIDER_URL}/_control/downgrade").raise_for_status()
+    stats_before = provider_stats(http)
+    statuses = run_pipeline(http, [SOURCE_TENANT])
+    stats_after = provider_stats(http)
+    acquired = latest_receipt("api_football", "acquire")
+    results.check("downgraded plan: the run fails visibly",
+                  statuses == {SOURCE_TENANT: "FAILURE"}, str(statuses))
+    results.check("downgraded plan: acquisition stops at the reserve after /status only",
+                  acquired.get("status") == "stopped" and "reserve" in acquired.get("reason", "")
+                  and stats_after["api_football"] - stats_before["api_football"] == 1
+                  and stats_after["football_data"] == stats_before["football_data"],
+                  f"{acquired.get('status')}: {acquired.get('reason')}")
+    after = source_state(conn)
+    results.check("downgraded plan: the cache is still replayed (status attempt in Bronze, "
+                  "versions unchanged)",
+                  after["api_football.fetches"] == before["api_football.fetches"] + 1
+                  and after["api_football.ids"] == before["api_football.ids"]
+                  and after["football_data.ids"] == before["football_data.ids"],
+                  f"fetches {before['api_football.fetches']} -> {after['api_football.fetches']}")
+
+
 # --- main ----------------------------------------------------------------------------------
 
 def main() -> int:
@@ -461,6 +658,15 @@ def main() -> int:
     # 5. Grants
     grant_checks(results, conn, ids)
 
+    # 11a. Source acquisition, run 1
+    stats1 = provider_stats(http)
+    sources1 = source_state(conn)
+    first_source_checks(results, conn, stats1, sources1)
+    with psycopg.connect(**{**PG, "user": "cube_reader", "password": CUBE_READER_PASSWORD},
+                         autocommit=True) as reader:
+        refused, detail = select_refused(reader, f"{SOURCE_TENANT}_bronze", "api_football_payloads")
+        results.check("cube_reader refused on provider payloads in Bronze", refused, detail)
+
     # 6. Cube equals independent SQL on Bronze
     expected = {t: first[t]["bronze_amount"] for t in ids}
     for t in ids:
@@ -512,6 +718,23 @@ def main() -> int:
         for t in ids:
             got = cube_total(http, t)
             results.check(f"{t}: Cube total unchanged after rerun", got == expected[t], str(got))
+
+        # 11b. Source acquisition, run 2: guard and correction
+        stats2 = provider_stats(http)
+        sources2 = source_state(conn)
+        second_source_checks(results, sources1, sources2, stats1, stats2)
+
+        # 11c. Replay only: no provider request, nothing changes
+        statuses = run_pipeline(http, [SOURCE_TENANT], {"plumber/mode": "replay"})
+        if results.check("replay-only run succeeds", statuses == {SOURCE_TENANT: "SUCCESS"},
+                         str(statuses)):
+            stats3 = provider_stats(http)
+            results.check("replay-only run makes no provider request", stats3 == stats2,
+                          str(stats3))
+            results.check("replay-only run leaves Bronze and version ids unchanged",
+                          source_state(conn) == sources2)
+            cache_checks(results)
+            downgrade_checks(results, conn, http, sources2)
 
     conn.close()
     return report(results, started)

@@ -1,0 +1,31 @@
+# Declares the Football-Data Bronze tables as dbt source `football_data`.
+#
+# What: the five tables the football_data source replays into <tenant>_bronze from the private
+#   acquisition cache (pipelines/src/plumber/sources/football_data.py, cached.py).
+# Why: Silver models (Phase 2) read Bronze only through these declarations
+#   (docs/adr/0012-medallion-schemas.md, docs/adr/0017-bronze-record-versions.md). No data
+#   tests here: tenants without this source also run `dbt build`, and dlt already enforces
+#   the primary keys by merging on them.
+# Component: dbt project (production).
+# Used by: nothing yet (no Silver models in Phase 1).
+# Uses: var('tenant').
+sources:
+  - name: football_data
+    description: Football-Data.co.uk season CSVs as observed (docs/contracts/football-data.md).
+    schema: "{{ var('tenant') }}_bronze"
+    tables:
+      - name: fetches
+        identifier: football_data_fetches
+        description: Every request attempt (acquisition ledger). Key fetch_id.
+      - name: snapshots
+        identifier: football_data_snapshots
+        description: Every cached CSV, parsed (header, encoding, validity, issues). Key snapshot_id.
+      - name: payloads
+        identifier: football_data_payloads
+        description: Distinct CSV rows as JSONB of original header -> string value. Key payload_hash.
+      - name: records
+        identifier: football_data_records
+        description: Rows per snapshot. Key snapshot_id, record_type, scope_key (division/season), record_key (HomeTeam|AwayTeam).
+      - name: versions
+        identifier: football_data_versions
+        description: Row version history (new, changed, absent, reappeared). Key version_id.

@@ -133,17 +133,31 @@ tenants: env
 reload-tenants: env
     docker compose up -d --no-deps --no-build --force-recreate --wait dagster-code dagster-webserver dagster-daemon
 
-# Load a tenant's enabled sources into <tenant>_bronze (or: just ingest all)
-ingest tenant: env
-    docker compose run --rm --build pipelines plumber ingest {{ tenant }}
+# Source commands (docs/adr/0016-source-acquisition-cache-and-replay.md). `acquire` downloads
+# from providers into the private cache (CACHE_DIR) within each source's limits and refresh
+# guard; `ingest` replays the cache into <tenant>_bronze with no provider request and no
+# provider secret; `refresh` does both, which is what Dagster runs. Optional `source` limits
+# the command to one source. Every one writes a receipt into the cache.
+
+# Download a tenant's sources into the private cache (or: just acquire all)
+acquire tenant source="": env
+    docker compose run --rm --build pipelines plumber acquire {{ tenant }} {{ if source == "" { "" } else { "--source " + source } }}
+
+# Load a tenant's sources into <tenant>_bronze; cached sources replay the cache offline
+ingest tenant source="": env
+    docker compose run --rm --build pipelines plumber ingest {{ tenant }} {{ if source == "" { "" } else { "--source " + source } }}
+
+# Acquire, then ingest (what a Dagster run does)
+refresh tenant source="": env
+    docker compose run --rm --build pipelines plumber refresh {{ tenant }} {{ if source == "" { "" } else { "--source " + source } }}
 
 # Run dbt for a tenant, default `build` (e.g. just dbt <tenant> test --select gold)
 dbt tenant *args: env
     docker compose run --rm --build pipelines plumber dbt {{ tenant }} {{ args }}
 
-# Runs in its own Compose project (plumber-smoke): no host ports, its own volumes, the
-# throwaway settings in scripts/smoke/smoke.env and the synthetic fixtures in
-# scripts/smoke/fixtures/. Steps: remove any earlier smoke project (after the ownership
+# Runs in its own Compose project (plumber-smoke): no host ports, its own volumes (including
+# its own acquisition cache), the throwaway settings in scripts/smoke/smoke.env, the synthetic
+# fixtures in scripts/smoke/fixtures/ and a fake provider instead of real ones. Steps: remove any earlier smoke project (after the ownership
 # check), start it fresh and wait until healthy, run scripts/smoke/smoke_test.py, then remove
 # it again. `run --no-deps` builds only the runner and leaves the services `up --wait` just
 # verified untouched. If a step fails, the smoke stack is left running for inspection
@@ -171,7 +185,7 @@ smoke-logs service="":
 # org.plumber.smoke=true, or the recipe stops instead of deleting it. A failing docker
 # command also stops it. Names are matched exactly against `docker volume ls` (no name
 # filter, which would match substrings).
-smoke_volumes := smoke_project + "_pgdata " + smoke_project + "_dagster_storage"
+smoke_volumes := smoke_project + "_pgdata " + smoke_project + "_dagster_storage " + smoke_project + "_cache"
 smoke_refusal := "Refusing to clean up: these volumes lack the labels com.docker.compose.project=" + smoke_project + " and org.plumber.smoke=true; inspect them with docker volume inspect:"
 
 [windows]

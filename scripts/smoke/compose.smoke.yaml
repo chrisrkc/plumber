@@ -32,6 +32,9 @@ x-smoke-pipelines: &smoke-pipelines
     target: smoke
 
 x-fixture-tenants: &fixture-tenants ./scripts/smoke/fixtures/tenants:/opt/plumber/tenants:ro
+# The smoke stack's own acquisition cache (a labelled volume), replacing compose.yaml's
+# CACHE_DIR bind mount at the same target, so smoke runs never read or write your cache.
+x-smoke-cache: &smoke-cache cache:/opt/plumber/cache
 
 # Cube's settings, repeated for cube-baseline (YAML anchors don't cross files).
 x-cube-env: &cube-env
@@ -69,10 +72,37 @@ services:
   dagster-code:
     <<: *smoke-pipelines
     volumes:
-      # Same target as compose.yaml's tenants mount, so this replaces it.
+      # Same targets as compose.yaml's tenants and cache mounts, so these replace them.
       - *fixture-tenants
+      - *smoke-cache
     environment:
       PLUMBER_DAGSTER_UI_URL: http://dagster-webserver:3000
+    depends_on:
+      fake-provider:
+        condition: service_healthy
+
+  # Never used by `just smoke`, but isolated all the same.
+  pipelines:
+    volumes:
+      - *fixture-tenants
+      - *smoke-cache
+
+  # Fake football data provider: synthetic CSV and JSON, never a real provider
+  # (scripts/smoke/fixtures/providers/fake_provider.py). The smoke_beta fixture tenant points
+  # both provider sources at it.
+  fake-provider:
+    image: plumber-smoke:smoke
+    build:
+      context: ./scripts/smoke
+    command: ["python", "fake_provider.py"]
+    environment:
+      FAKE_API_KEY: ${API_FOOTBALL_KEY:?Missing in scripts/smoke/smoke.env}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/_stats', timeout=5)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
 
   dagster-webserver:
     <<: *smoke-pipelines
@@ -167,9 +197,16 @@ services:
       PLUMBER_MCP_TENANT: smoke_alpha
       # Seconds each pipeline round may take; override from the shell if your machine is slow.
       SMOKE_PIPELINE_TIMEOUT: ${SMOKE_PIPELINE_TIMEOUT:-900}
+      FAKE_PROVIDER_URL: http://fake-provider:8080
+      SMOKE_CACHE_DIR: /opt/plumber/cache
+      SMOKE_API_KEY: ${API_FOOTBALL_KEY:?Missing in scripts/smoke/smoke.env}
     volumes:
       - *fixture-tenants
+      # Read-only: the smoke test checks cached blobs against Bronze, never writes them.
+      - cache:/opt/plumber/cache:ro
     depends_on:
+      fake-provider:
+        condition: service_healthy
       dagster-webserver:
         condition: service_healthy
       dagster-daemon:
@@ -181,12 +218,16 @@ services:
       mcp-unconfigured:
         condition: service_healthy
 
-# Resolved names plumber-smoke_pgdata and plumber-smoke_dagster_storage; the justfile's
-# smoke_volumes lists the same names for its ownership check, so change them together.
+# Resolved names plumber-smoke_pgdata, plumber-smoke_dagster_storage and plumber-smoke_cache;
+# the justfile's smoke_volumes lists the same names for its ownership check, so change them
+# together.
 volumes:
   pgdata:
     labels:
       org.plumber.smoke: "true"
   dagster_storage:
+    labels:
+      org.plumber.smoke: "true"
+  cache:
     labels:
       org.plumber.smoke: "true"

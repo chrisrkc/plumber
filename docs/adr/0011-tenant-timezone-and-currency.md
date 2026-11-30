@@ -1,6 +1,6 @@
 # 0011. Tenant timezone drives a per-tenant schedule; currency is EUR only for now
 
-- Status: accepted
+- Status: accepted; the fixed daily 06:00 schedule and its run key are superseded by [0018](0018-tenant-schedules-and-source-assets.md)
 - Date: 2026-11-27
 
 Each tenant gets its own daily Dagster schedule at 06:00 in the tenant's `timezone`, and
