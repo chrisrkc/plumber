@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plumber service methodology: technical summary</title>
+<style>
+:root{--paper:#faf7f1;--card:#fffdf9;--ink:#1d2b36;--navy:#12344a;--teal:#0b5d5a;--teal-bg:#dcefec;--amber:#7d4400;--amber-bg:#fbe8c6;--line:#d8d0c2;--muted:#4f5c66}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.68 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;overflow-wrap:break-word}
+h1,h2,h3{color:var(--navy);line-height:1.25;break-after:avoid}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:600}
+h1{font-size:clamp(1.9rem,5vw,2.7rem);margin:.4rem 0 .8rem}
+h2{font-size:1.5rem;margin:0 0 .7rem}
+h3{font-size:1.05rem;margin:0 0 .5rem}
+p{margin:0 0 1rem}
+ul,ol{padding-left:1.3rem;margin:0 0 1rem}
+li{margin-bottom:.35rem}
+a{color:#0a5573;text-underline-offset:.18em}
+a:hover{color:var(--amber)}
+a:focus-visible,button:focus-visible,.scroll:focus-visible{outline:3px solid #a85c00;outline-offset:3px}
+.skip{position:absolute;left:-9999px;top:0;background:var(--navy);color:#fff;padding:.7rem 1rem;z-index:5}
+.skip:focus{left:0}
+.inner{max-width:56rem;margin:0 auto}
+header.top{border-bottom:1px solid var(--line);padding:2.2rem 1.25rem 1.6rem}
+.version{color:var(--muted);font-size:.92rem;margin:0}
+.lede{font-size:1.15rem;max-width:46rem}
+nav ul{list-style:none;padding:0;margin:0 0 1rem;display:flex;flex-wrap:wrap;gap:.2rem 1.2rem}
+nav li{margin:0}
+nav a{display:inline-block;padding:.2rem 0}
+main{padding:2rem 1.25rem 1rem}
+section{margin-bottom:2.6rem}
+.note{background:var(--card);border-left:5px solid #b86d00;padding:.9rem 1.1rem;margin:1.2rem 0;break-inside:avoid}
+.note p:last-child{margin:0}
+.tag{display:inline-block;font-size:.8rem;font-weight:700;line-height:1.4;padding:.1rem .55rem;border-radius:2px}
+.d{background:var(--amber-bg);color:var(--amber)}
+.b{background:var(--teal-bg);color:var(--teal)}
+figure{margin:1.2rem 0;padding:1.1rem;background:var(--card);border:1px solid var(--line);break-inside:avoid}
+figcaption{color:var(--muted);font-size:.92rem;line-height:1.5}
+ol.loop{list-style:none;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;counter-reset:l;margin-bottom:1.3rem}
+ol.loop li{counter-increment:l;background:var(--teal-bg);color:#0a3f3d;padding:.55rem .7rem;margin:0;font-size:.93rem;line-height:1.4}
+ol.loop li.disc{background:var(--amber-bg);color:#5c3200}
+ol.loop li::before{content:counter(l) ". ";font-weight:700}
+ol.flow{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:.5rem 0}
+ol.flow li{border:1px solid var(--line);background:#fff;padding:.3rem .6rem;margin:0;font-size:.93rem}
+ol.flow li:not(:last-child){margin-right:1.6rem;position:relative}
+ol.flow li:not(:last-child)::after{content:"\2192";position:absolute;right:-1.3rem;color:var(--muted)}
+.scroll{overflow-x:auto;margin:1rem 0 1.3rem}
+table{border-collapse:collapse;width:100%;min-width:34rem;font-size:.94rem;line-height:1.5;background:var(--card)}
+caption{text-align:left;font-weight:700;color:var(--navy);padding-bottom:.5rem}
+th,td{border:1px solid var(--line);padding:.5rem .7rem;text-align:left;vertical-align:top}
+thead th{background:var(--navy);color:#fff}
+tbody th{color:var(--navy)}
+ol.check li{margin-bottom:.55rem}
+button{font:inherit;font-size:.88rem;padding:.35rem .8rem;background:var(--card);color:var(--navy);border:1px solid var(--navy);border-radius:3px;cursor:pointer}
+button:hover{background:var(--teal-bg)}
+footer{border-top:1px solid var(--line);padding:1.4rem 1.25rem 2.5rem;color:var(--muted);font-size:.92rem}
+@media(max-width:36rem){ol.loop{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{
+@page{size:A4;margin:17mm}
+body{background:#fff;font-size:10.5pt;line-height:1.48}
+nav,.skip,button{display:none!important}
+header.top{padding:0 0 .7rem}
+main{padding:1rem 0 0}
+footer{padding:.8rem 0 0}
+.inner{max-width:none}
+section{margin-bottom:1.3rem}
+.scroll{overflow:visible}
+table{min-width:0;font-size:9.5pt}
+tr{break-inside:avoid}
+thead{display:table-header-group}
+p,li{orphans:3;widows:3}
+a{color:inherit}
+ol.loop li,.tag,thead th{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="inner">
+<p class="version">Living playbook / v0.1 / 3 December 2026</p>
+<h1>Service methodology: technical summary</h1>
+<p class="lede">For a technical collaborator joining without the earlier conversation. Plumber is infrastructure for turning disparate sources into trustworthy insights; this is the method for using it with customers.</p>
+<nav aria-label="Contents and companions"><ul>
+<li><a href="#experience">Customer experience</a></li>
+<li><a href="#cycles">Cycles</a></li>
+<li><a href="#ownership">Ownership</a></li>
+<li><a href="#platform">Platform</a></li>
+<li><a href="#evidence">Evidence</a></li>
+<li><a href="#operation">Operation</a></li>
+<li><a href="#joining">Joining checklist</a></li>
+</ul></nav>
+<p>Companions: <a href="methodology.html">full playbook</a> and <a href="customer-guide.html">customer guide</a>.</p>
+<button type="button" id="print" hidden>Print this summary</button>
+</div></header>
+<main id="main"><div class="inner">
+
+<div class="note"><p><strong>Read this first.</strong> This is a manual design at v0.1. People operate its records and gates. Its templates are not implemented workflow schemas, and their fields are not supported tenant-configuration keys.</p></div>
+
+<section id="experience" aria-labelledby="h-experience"><h2 id="h-experience">What the customer experiences</h2>
+<p>Customers are SMEs, including tradespeople, who want to share data, ask a few questions and get on with their work. We use short asynchronous messages in their existing channel, call only when materially useful, and agree a private route for data. Technical rigour is our burden.</p>
+<p>They see a <a href="methodology.html#customer">five-line agreement</a>: what we are doing, what we need, what they get, when we return and what it costs. Routine technical choices are delegated. Changes to cost or scope, access to another system, and assumptions that materially change an answer need explicit approval. Silence is not approval.</p>
+<p>The first deliverable is <a href="methodology.html#finding">one useful finding</a>: a direct answer, its plain meaning, inspectable support, material limitations and up to three justified next opportunities. A message or one-page note may suffice. If the evidence falls short, deliver a readiness finding: what is missing, why it matters and the smallest fix.</p></section>
+
+<section id="cycles" aria-labelledby="h-cycles"><h2 id="h-cycles">How work moves</h2>
+<p><span class="tag d">Discovery</span> cycles resolve an uncertainty and output evidence, options, decisions or feasibility. <span class="tag b">Delivery</span> cycles build an agreed increment and output a verified capability or finding. Both are small, bounded and reviewable; they are not waterfall phases.</p>
+<p>The <a href="methodology.html#path">main path</a> is: understand the need, find a feasible first answer, deliver it, review and choose, deliver the next improvement, then operate and learn. Steps may repeat, combine or be skipped when evidence is ready. <a href="methodology.html#branches">Specialist branches</a> cover triggered needs such as access or identity matching.</p>
+<figure aria-labelledby="fig-cap">
+<h3>Method: the loop in each cycle</h3>
+<ol class="loop"><li class="disc">Choose opportunity</li><li class="disc">Sketch answer</li><li class="disc">Inspect evidence</li><li class="disc">Agree scope and budget</li><li>Build</li><li>Verify</li><li>Review</li><li>Update backlog</li></ol>
+<h3>Platform: the data path</h3>
+<ol class="flow"><li>Providers</li><li>Private original-byte cache</li><li>Versioned Bronze</li><li>Conformed Silver</li><li>Gold*</li><li>Cube</li><li>MCP</li><li>AI client</li></ol>
+<figcaption id="fig-cap">The loop governs what is built; the data path constrains where. Amber steps frame the work and teal steps complete it. In an investigation-only cycle, "build" is the evidence note. *No production Gold models or metrics exist yet.</figcaption>
+</figure>
+<p><strong>Ready for Discovery</strong> means an explicit uncertainty, permitted evidence route, owner, effort budget and output. <strong>Ready for Delivery</strong> additionally requires the intended answer, access, material definitions, scope and acceptance to be clear. Non-blocking unknowns may remain. <strong>Done</strong> keeps <a href="methodology.html#gates">two acceptances</a> separate: the reviewer judges correctness; the customer judges usefulness. A delivered finding awaiting feedback is not customer-accepted. If feedback remains unavailable after agreed follow-up, record that explicitly.</p>
+<p>Exploration runs alongside delivery but only adds backlog candidates. Backlog, cycle agreement and decision record stay distinct. Mock answers are marked illustrative and never passed off as findings.</p></section>
+
+<section id="ownership" aria-labelledby="h-ownership"><h2 id="h-ownership">Roles and ownership</h2>
+<p>One person may hold several <a href="methodology.html#roles">roles</a>. If builder and reviewer are the same, make a fresh verification pass and record that it was not independent.</p>
+<ul>
+<li><strong>Service lead:</strong> relationship, agreement, budget, priorities and release.</li>
+<li><strong>Technical builder:</strong> evidence inspection, implementation and tests; does not invent business meaning.</li>
+<li><strong>Technical reviewer:</strong> verification against contracts and cases.</li>
+<li><strong>AI assistant:</strong> authorised drafting, inspection, code and checks; cannot confirm decisions.</li>
+<li><strong>Customer:</strong> business meaning, permissions, material changes and usefulness.</li>
+</ul>
+<div class="scroll" tabindex="0" role="region" aria-label="Work ownership"><table><caption>Classify every piece of work</caption><thead><tr><th scope="col">Class</th><th scope="col">Treatment</th></tr></thead><tbody>
+<tr><th scope="row">Platform improvement</th><td>Engineering review, with an ADR as needed</td></tr>
+<tr><th scope="row">Reusable domain component</th><td>Generalise only demonstrated reusable behaviour; keep examples synthetic</td></tr>
+<tr><th scope="row">Private customer configuration</th><td>Keep facts, names, mappings and data outside public code; records go in the engagement's access-controlled folder</td></tr>
+</tbody></table></div>
+<p>Secrets belong in neither documentation nor engagement records. Football is the learning case, not the universal domain.</p></section>
+
+<section id="platform" aria-labelledby="h-platform"><h2 id="h-platform">Platform boundaries and status</h2>
+<p>The existing stack is containerised Postgres, dlt acquisition and replay, dbt, Dagster tenant partitions, Cube and a Python MCP server. See the <a href="architecture.html">architecture</a>.</p>
+<ul>
+<li>Only acquisition contacts providers; replay is offline. See <a href="contracts/source-integration.md">source integration</a>.</li>
+<li>Silver carries observed, raw, typed and value-use states, exact source identity, periods, lineage, coverage and audits. See <a href="contracts/silver-cleaning.md">Silver cleaning</a> and <a href="contracts/audit.md">audit</a>.</li>
+<li>Cube reads Gold only. MCP contains no metric definitions or raw SQL interface.</li>
+<li>Tenant context comes from configuration or authentication, never a tool argument. No tenant is hardcoded; an empty tenant or catalogue is valid.</li>
+</ul>
+<div class="scroll" tabindex="0" role="region" aria-label="Current and proposed status"><table><caption>Status at 3 December 2026</caption><thead><tr><th scope="col">Capability</th><th scope="col">Status</th></tr></thead><tbody>
+<tr><th scope="row">Standard Phase 2 Silver baseline</th><td>Verified</td></tr>
+<tr><th scope="row">Cube and MCP path</th><td>Components exist</td></tr>
+<tr><th scope="row">Production Gold models and metrics</th><td>None yet</td></tr>
+<tr><th scope="row">Phase 3 Gold analytics and evidence</th><td>Proposed: <a href="adr/0025-gold-analytics-and-evidence.md">ADR 0025</a></td></tr>
+<tr><th scope="row">Predictive lifecycle</th><td>Proposed: <a href="adr/0026-predictive-model-lifecycle.md">ADR 0026</a></td></tr>
+<tr><th scope="row">Application commands and persistence</th><td>Proposed: <a href="adr/0027-application-commands-and-assessment-state.md">ADR 0027</a></td></tr>
+</tbody></table></div>
+<p>A platform-backed finding needs reviewed Gold models and Cube views in its Delivery scope. Keep analytical reads through the semantic layer; do not bypass it with direct warehouse queries from an interface. Until that capability is built, deliver an evidenced readiness finding or a clearly labelled illustrative sketch, without claiming an implemented metric. Each new source needs its own integration decision.</p></section>
+
+<section id="evidence" aria-labelledby="h-evidence"><h2 id="h-evidence">From statement to evidence</h2>
+<p>Conversation is input; confirmed structured records and contracts are the source of truth. Every material claim follows the <a href="methodology.html#trace">traceability chain</a>:</p>
+<ol class="flow" aria-label="Traceability chain"><li>Customer statement</li><li>Proposed definition</li><li>Confirmed decision</li><li>Versioned config or contract</li><li>Acceptance case</li><li>Build output</li><li>Evidence</li><li>Customer review</li></ol>
+<p>The <a href="methodology.html#prompt-use">prompt pack</a> supports these stages. Prompts are versioned aids with no authority to bypass checks. The <a href="methodology.html#config">logical configuration</a> is a proposed service template; an engineer maps its decisions onto supported contracts. If something does not fit, raise it rather than adding unknown keys.</p>
+<h3>First vertical slice, illustrative</h3>
+<p>In the <a href="methodology.html#example">synthetic trades example</a>, an owner asks which jobs make money, but labour hours are absent. The slice carries that question through one agreed definition, boundary cases, a calculation and a one-page note. The result is invoiced job revenue less recorded materials, explicitly not profit. Invoiced and paid stay separate; missing materials are listed, never treated as zero.</p>
+<h3>Tests and data gates</h3>
+<ul>
+<li>Write acceptance cases first. Use synthetic unit and isolated smoke tests, without live customer data.</li>
+<li>On authorised data, reconcile included, excluded and unmatched records; check identity, periods, missing values, coverage, wording and tenant isolation.</li>
+<li>Trace at least one result to source records, and recalculate independently where practical. An unrun check stays "NOT RUN".</li>
+<li>Preserve originals and never silently merge entities. Permission, allowed use and freshness are evidence checks, not legal guarantees.</li>
+<li>When a decision changes, create a new version, identify affected cases and outputs, and rerun verification.</li>
+</ul>
+<p><strong>Prediction is optional.</strong> It needs a future estimate that would change a decision, adequate history, a defined horizon and a known consequence of error. Prevent future-information leakage, evaluate on later periods, show uncertainty, and reject it unless it usefully beats a simple baseline.</p></section>
+
+<section id="operation" aria-labelledby="h-operation"><h2 id="h-operation">Operation and learning</h2>
+<p>Delivery does not imply perpetual support. <a href="methodology.html#operate">Agree operation and exit</a> per engagement: cadence, monitoring, support, access, retention and handover. Make failure and stale data visible, and exercise recovery.</p>
+<p>After each cycle, record missed questions, reusable parts, effective or missing checks, effort variance, and customer usefulness or friction. The owner reviews and <a href="methodology.html#versioning">versions playbook and prompt changes</a>; broader data or platform changes receive engineering review and an ADR as needed.</p></section>
+
+<section id="joining" aria-labelledby="h-joining"><h2 id="h-joining">Joining your first cycle</h2>
+<ol class="check">
+<li>Read the <a href="methodology.html#path">main path</a>, the architecture and the contracts relevant to the increment.</li>
+<li>Open the <a href="methodology.html#record">cycle record</a>. Confirm its type, state, owner, next action and your authority limits.</li>
+<li>State the question, decision and intended answer in one sentence.</li>
+<li>Check access and allowed use; list confirmed decisions, defaults and unknowns.</li>
+<li>Check readiness, exclusions, effort budget and review point. Raise blockers before building.</li>
+<li>Pin the configuration, contract, prompt and acceptance-case versions.</li>
+<li>Classify ownership, choose the correct layer and confirm whether it exists today.</li>
+<li>Build the smallest slice; report commands run, results and anything not run.</li>
+<li>Hand the evidence to the reviewer; keep customer usefulness separate.</li>
+<li>Update learning and backlog so the next person can continue without the chat.</li>
+</ol></section>
+</div></main>
+<footer><div class="inner"><p>Living playbook / v0.1 / 3 December 2026. All examples are synthetic and illustrative.</p><p><a href="#main">Back to start</a> · <a href="methodology.html">Full playbook</a> · <a href="customer-guide.html">Customer guide</a> · <a href="architecture.html">Architecture</a></p></div></footer>
+<script>
+(function(){
+  var p=document.getElementById('print');
+  p.hidden=false;
+  p.addEventListener('click',function(){window.print();});
+})();
+</script>
+</body>
+</html>

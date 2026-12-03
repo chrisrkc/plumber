@@ -32,13 +32,24 @@ storage:
 
 # Runs are queued by the webserver, started by the daemon, and executed as subprocesses
 # of the code location server (DefaultRunLauncher). No Docker socket needed.
-# max_concurrent_runs caps how many queued runs the daemon starts at once (ADR 0008: "up to 4
-# run concurrently"); `just pipeline all` submits one run per tenant, so extra tenants wait.
 run_coordinator:
   module: dagster.core.run_coordinator
   class: QueuedRunCoordinator
-  config:
+
+# Concurrency (Dagster's `concurrency` block; with it, the run limit lives here rather than
+# under run_coordinator.config, which Dagster then refuses):
+# - runs.max_concurrent_runs caps how many queued runs the daemon starts at once (ADR 0008:
+#   "up to 4 run concurrently"); `just pipeline all` submits one run per tenant, so extra
+#   tenants wait.
+# - pools: every dbt step is in pool `plumber_dbt` (plumber/definitions.py DBT_POOL). One step
+#   per pool at a time, so the per-source dbt groups of a run never build into the same
+#   tenant schema concurrently (concurrent CREATE SCHEMA can collide); steps without a pool
+#   (ingest) are not limited. ADR 0020.
+concurrency:
+  runs:
     max_concurrent_runs: 4
+  pools:
+    default_limit: 1
 
 run_launcher:
   module: dagster.core.launcher

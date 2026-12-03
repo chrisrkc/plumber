@@ -8,7 +8,10 @@ observer: it shares no code with the services it checks.
      schema exists yet, and the dagster role can't reach the warehouse.
   3. The Dagster `pipeline` job succeeds for every fixture tenant.
   4. Bronze, Silver and Gold hold the data in <tenant>_bronze/_silver/_gold; Gold reconciles
-     to Bronze; no legacy v0 schema names appear.
+     to Bronze; no legacy v0 schema names appear. Each tenant has exactly the source-conformed
+     Silver models of its enabled sources (ADR 0020: smoke_alpha no provider models,
+     smoke_beta no reference models), they reconcile to Bronze, and no production Gold model
+     exists; after run 2 the provider's corrected detail is the current score.
   5. cube_reader can read Gold only: real SELECTs on Bronze and Silver are refused.
   6. Cube's metric equals an independent SQL sum over Bronze, per tenant.
   7. Cube refuses tokens without a valid known tenant; tenants get different answers.
@@ -28,6 +31,16 @@ observer: it shares no code with the services it checks.
      provider locks persist and every session has its own id; with the plan downgraded
      below the quota reserve, acquisition stops, the cache is still replayed, and the run
      fails visibly.
+ 12. Private reference registers (smoke_alpha's `reference` source, a local acquisition):
+     the runner copies synthetic register states into the stack's own reference volume
+     (read-only for dagster-code). Run 1 reads state A locally (zero provider requests) into
+     JSONB with every cell as arrived; run 2 (unchanged) adds checks but no version; then
+     state B, then A again: changed, absent, new, a schema-version revision of the manifest,
+     an authoritative empty register, reappearance and A -> B -> A in order. With the folder
+     gone a replay-only run still succeeds and changes nothing, and a refresh fails without
+     marking anything absent; a manifest naming another tenant is refused before any
+     register is read; smoke_beta's folder is never read (no Bronze table, no cache, no
+     marker anywhere); restoring A is an unchanged check.
 
 Exits non-zero if any check fails.
 
@@ -52,6 +65,9 @@ Uses:
     <tenant>_gold.fct_synthetic_observations (dbt), view `synthetic` in Cube.
   - The fake provider (FAKE_PROVIDER_URL, /_stats) and the smoke cache volume, read-only
     (SMOKE_CACHE_DIR); SMOKE_API_KEY, the throwaway key, to prove it is stored nowhere.
+  - The smoke reference volume, read-write for this runner only (SMOKE_REFERENCE_WORK), and
+    the synthetic register states, read-only (SMOKE_REFERENCE_FIXTURES,
+    scripts/smoke/fixtures/reference/).
   - Python packages from scripts/smoke/pyproject.toml: httpx, pyjwt, psycopg, mcp.
 """
 
@@ -60,6 +76,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from decimal import Decimal
@@ -118,6 +135,15 @@ EMPTY_TEAMS_KEY = "teams/league=9002/season=2024"
 EMPTY_TEAMS_SCOPE = "team|league=9002/season=2024"
 SAFE_STATUS_KEYS = {"plan", "subscription_active", "subscription_end", "requests_current",
                     "requests_limit_day"}
+# Private reference registers: smoke_alpha enables the `reference` source; the runner places
+# synthetic states (scripts/smoke/fixtures/reference/) in the stack's reference volume.
+REFERENCE_WORK = Path(os.environ.get("SMOKE_REFERENCE_WORK", "/opt/plumber/reference-work"))
+REFERENCE_FIXTURES = Path(os.environ.get("SMOKE_REFERENCE_FIXTURES",
+                                         "/opt/plumber/reference-fixtures"))
+REFERENCE_TENANT = "smoke_alpha"
+# smoke_beta has a folder too, but doesn't enable the source: its marker must appear nowhere.
+REFERENCE_OTHER = "smoke_beta"
+REFERENCE_MARKER = "BETA_ONLY_MARKER"
 
 LAUNCH = """
 mutation Launch($executionParams: ExecutionParams!) {
@@ -228,7 +254,12 @@ def run_pipeline(http: httpx.Client, tenant_ids: list[str],
         for tenant, run_id in run_ids.items():
             r = http.post(f"{DAGSTER_URL}/graphql",
                           json={"query": STATUS, "variables": {"runId": run_id}})
-            statuses[tenant] = r.json()["data"]["pipelineRunOrError"].get("status", "ERROR")
+            r.raise_for_status()
+            data = r.json().get("data")
+            result = data.get("pipelineRunOrError") if isinstance(data, dict) else None
+            if not isinstance(result, dict) or "status" not in result:
+                raise RuntimeError("Dagster returned no run status; inspect the smoke Dagster/Postgres logs")
+            statuses[tenant] = result["status"]
     return statuses
 
 
@@ -592,6 +623,301 @@ def downgrade_checks(results: Results, conn: psycopg.Connection, http: httpx.Cli
                   f"fetches {before['api_football.fetches']} -> {after['api_football.fetches']}")
 
 
+# --- source-conformed Silver (ADR 0020 applicability) ----------------------------------------
+
+# Corrected fixture of the fake provider (league 9001, season 2026, n 1): its score changes
+# from the second detail request on.
+CORRECTED_FIXTURE = 9001 * 10000 + 26 * 100 + 1
+
+
+def silver_tables(conn: psycopg.Connection, tenant: str) -> set[str]:
+    return {r[0] for r in conn.execute(
+        "select table_name from information_schema.tables where table_schema = %s",
+        (f"{tenant}_silver",)).fetchall()}
+
+
+AUDIT_TABLES = ("assessments", "population_members", "populations", "coverage", "entries",
+                "entry_lineage", "rule_impact", "dataset_impact")
+
+
+def silver_source_checks(results: Results, conn: psycopg.Connection) -> None:
+    """After run 1: each fixture tenant has exactly the Silver models of its enabled sources
+    (Dagster ran dbt with the tenant's sources; the other models' outputs were skipped), and
+    the source-conformed rows reconcile to Bronze."""
+    alpha, beta = silver_tables(conn, REFERENCE_TENANT), silver_tables(conn, SOURCE_TENANT)
+    prefixes = lambda tables: {t.split("__")[0] for t in tables}  # noqa: E731
+    # reference-only models: the 12 register/ledger models, the registry field rules, their
+    # normalised lineage and parent relations, and the reference audit set (2 views + 6 tables;
+    # information_schema.tables lists views too) - they read the reference source only
+    results.check("silver: smoke_alpha (synthetic + reference) has only those sources' models",
+                  prefixes(alpha) == {"slv_synthetic", "slv_reference", "slv_football", "slv_lineage", "slv_audit"}
+                  and len(alpha) == 26
+                  and {t for t in alpha if t.startswith(("slv_football", "slv_lineage"))}
+                  == {"slv_football__registry_fields", "slv_lineage__registry_contributors",
+                      "slv_football__registry_field_sets", "slv_lineage__registry_parents"}
+                  and {t for t in alpha if t.startswith("slv_audit")} == {f"slv_audit__ref__{x}" for x in AUDIT_TABLES},
+                  str(sorted(alpha)))
+    # providers without reference: the source models, the API-only and FD-only derived models
+    # with their lineage, and the API and FD audit sets; nothing reading reference
+    results.check("silver: smoke_beta (synthetic + providers) has no reference model",
+                  prefixes(beta) == {"slv_synthetic", "slv_api_football", "slv_football_data", "slv_lineage", "slv_audit"}
+                  and len(beta) == 41
+                  and {t for t in beta if t.startswith("slv_audit")}
+                  == {f"slv_audit__{s}__{x}" for s in ("api", "fd") for x in AUDIT_TABLES},
+                  str(sorted(beta)))
+    gold = {r[0] for r in conn.execute(
+        "select table_schema || '.' || table_name from information_schema.tables "
+        "where table_schema like 'smoke\\_%%\\_gold'").fetchall()}
+    results.check("silver: no production Gold model (only the synthetic fixture's)",
+                  gold == {f"{t}_gold.fct_synthetic_observations" for t in (REFERENCE_TENANT, SOURCE_TENANT)},
+                  str(sorted(gold)))
+    b, s = f"{SOURCE_TENANT}_bronze", f"{SOURCE_TENANT}_silver"
+    current = conn.execute(sql.SQL(
+        "select count(distinct record_key) from {} where record_type = 'fixture' and is_current "
+        "and change <> 'absent'").format(sql.Identifier(b, "api_football_versions"))).fetchone()[0]
+    fixtures, missing = conn.execute(sql.SQL(
+        "select count(*), count(*) filter (where detail_missing) from {}").format(
+        sql.Identifier(s, "slv_api_football__fixtures"))).fetchone()
+    results.check("silver: one API fixture per current list record; the unreturned detail is "
+                  "list-only", fixtures == current == SCOPES * MATCHES and missing == 1,
+                  f"{fixtures} fixtures, {current} current list records, {missing} detail missing")
+    fd = conn.execute(sql.SQL(
+        "select count(*) from {} where is_current and change <> 'absent'").format(
+        sql.Identifier(b, "football_data_versions"))).fetchone()[0]
+    matches = count(conn, s, "slv_football_data__matches")
+    odds = conn.execute(sql.SQL(
+        "select count(*), count(*) filter (where pinnacle_period_state = 'pinnacle_flagged_period'), "
+        "count(distinct phase) from {}").format(sql.Identifier(s, "slv_football_data__odds"))).fetchone()
+    results.check("silver: FD matches equal current Bronze rows; three Pinnacle prices per match, "
+                  "2026 dates flagged", matches == fd == SCOPES * MATCHES
+                  and odds == (3 * SCOPES * MATCHES, 3 * SCOPES * MATCHES // 2, 1),
+                  f"{matches} matches, {fd} current rows, odds {odds}")
+    alpha_refs = conn.execute(sql.SQL("select count(*) from {}").format(
+        sql.Identifier(f"{REFERENCE_TENANT}_silver", "slv_reference__record_checks"))).fetchone()[0]
+    results.check("silver: smoke_alpha reference ledger built (its synthetic registers are not "
+                  "the football registers, so those models are empty)",
+                  alpha_refs > 0 and count(conn, f"{REFERENCE_TENANT}_silver",
+                                           "slv_reference__team_aliases") == 0, str(alpha_refs))
+
+
+def silver_correction_checks(results: Results, conn: psycopg.Connection) -> None:
+    """After run 2: the provider's corrected detail is the newer record, so its score wins."""
+    row = conn.execute(sql.SQL(
+        "select s.score_home, s.score_away, f.score_hold_reason, f.recency_source from {} s "
+        "join {} f using (fixture_id) where s.fixture_id = %s and s.score_period = 'regulation'"
+    ).format(sql.Identifier(f"{SOURCE_TENANT}_silver", "slv_api_football__fixture_scores"),
+             sql.Identifier(f"{SOURCE_TENANT}_silver", "slv_api_football__fixtures")),
+        (CORRECTED_FIXTURE,)).fetchone()
+    results.check("silver: the corrected detail's score is current, not held", row == (3, 2, None, "detail"),
+                  str(row))
+
+
+# --- private reference registers -----------------------------------------------------------
+
+def place_reference(state: str, tenant: str = REFERENCE_TENANT) -> None:
+    """Copy one synthetic state's files into <reference volume>/<tenant>/ (overwriting)."""
+    folder = REFERENCE_WORK / tenant
+    folder.mkdir(exist_ok=True)
+    source = REFERENCE_FIXTURES / ("other_tenant" if state == "other" else f"states/{state}")
+    for path in sorted(source.iterdir()):
+        if path.is_file() and not path.name.endswith(".md"):
+            shutil.copyfile(path, folder / path.name)
+
+
+def reference_state(conn: psycopg.Connection) -> dict[str, object]:
+    """Row counts of smoke_alpha's reference tables, version changes per record type and a
+    digest of the version ids."""
+    schema = f"{REFERENCE_TENANT}_bronze"
+    state: dict[str, object] = {t: count(conn, schema, f"reference_{t}") for t in SOURCE_TABLES}
+    versions = sql.Identifier(schema, "reference_versions")
+    state["changes"] = {f"{t}.{c}": n for t, c, n in conn.execute(sql.SQL(
+        "select record_type, change, count(*) from {} group by 1, 2").format(versions))}
+    state["ids"] = conn.execute(sql.SQL(
+        "select md5(string_agg(version_id, ',' order by version_id)) from {}"
+    ).format(versions)).fetchone()[0]
+    return state
+
+
+def reference_receipt(kind: str) -> dict:
+    folder = CACHE_DIR / "tenants" / REFERENCE_TENANT / "reference" / "receipts"
+    paths = sorted(folder.glob(f"*-{kind}.json"))
+    return json.loads(paths[-1].read_text()) if paths else {}
+
+
+def last_reference_fetches(conn: psycopg.Connection) -> list[tuple[str, str]]:
+    """(logical_key, outcome) of the latest session's reads."""
+    return conn.execute(sql.SQL(
+        "select logical_key, outcome from {} where session_id = (select session_id from {} "
+        "order by fetched_at desc, fetch_id desc limit 1) order by fetch_id").format(
+        sql.Identifier(f"{REFERENCE_TENANT}_bronze", "reference_fetches"),
+        sql.Identifier(f"{REFERENCE_TENANT}_bronze", "reference_fetches"))).fetchall()
+
+
+def reference_isolation_checks(results: Results, conn: psycopg.Connection) -> None:
+    schema = f"{REFERENCE_TENANT}_bronze"
+    leaks = sum(conn.execute(sql.SQL("select count(*) from {} t where t::text like %s").format(
+        sql.Identifier(schema, f"reference_{t}")), (f"%{REFERENCE_MARKER}%",)).fetchone()[0]
+        for t in SOURCE_TABLES)
+    files = [p for p in CACHE_DIR.rglob("*") if p.is_file()]
+    leaks += sum(REFERENCE_MARKER.encode() in p.read_bytes() for p in files)
+    other = conn.execute(
+        "select count(*) from information_schema.tables where table_schema = %s "
+        "and table_name like 'reference%%'", (f"{REFERENCE_OTHER}_bronze",)).fetchone()[0]
+    other_cache = (CACHE_DIR / "tenants" / REFERENCE_OTHER / "reference").exists()
+    results.check("reference: another tenant's folder is never read (no Bronze table, no cache, "
+                  "no marker anywhere)", leaks == 0 and other == 0 and not other_cache,
+                  f"{leaks} leaks, {other} tables, cache {other_cache}")
+
+
+def reference_first_checks(results: Results, conn: psycopg.Connection, stats: dict,
+                           state: dict) -> None:
+    schema = f"{REFERENCE_TENANT}_bronze"
+    receipt = reference_receipt("acquire")
+    results.check("reference: run 1 reads the manifest and both registers locally, no request",
+                  receipt.get("status") == "complete" and receipt.get("acquisition_kind") == "local"
+                  and receipt.get("requests") == 0 and receipt.get("local_reads") == 3
+                  and stats["other"] == 0,
+                  f"{receipt.get('status')}, reads {receipt.get('local_reads')}")
+    results.check("reference: one new version per row and per register declaration",
+                  state["changes"] == {"codes.new": 3, "pairs.new": 2, "manifest.new": 2},
+                  str(state["changes"]))
+    types = conn.execute(
+        "select distinct data_type from information_schema.columns where table_schema = %s "
+        "and table_name like 'reference%%' and column_name in ('payload', 'labels', 'params', "
+        "'envelope', 'covers', 'issues')", (schema,)).fetchall()
+    results.check("reference: nested columns are JSONB", types == [("jsonb",)], str(types))
+    cells = dict(conn.execute(sql.SQL(
+        "select payload->>'code', payload->>'note' from {} where record_type = 'codes'").format(
+        sql.Identifier(schema, "reference_payloads"))).fetchall())
+    results.check("reference: cells are kept exactly as they arrived (padding, newlines, empty)",
+                  cells == {"X1": "", "X2": "  padded  ", "X3": "line1\nline2"}, repr(cells))
+    keys = [r[0] for r in conn.execute(sql.SQL(
+        "select record_key from {} where record_type = 'pairs' order by 1").format(
+        sql.Identifier(schema, "reference_versions"))).fetchall()]
+    results.check("reference: a compound row key is a JSON array of the key cells",
+                  keys == ['["P1","P2"]', '["P1","P3"]'], str(keys))
+    bad = shas = 0
+    for (sha,) in conn.execute(sql.SQL("select distinct sha256 from {}").format(
+            sql.Identifier(schema, "reference_snapshots"))).fetchall():
+        shas += 1
+        blob = CACHE_DIR / "tenants" / REFERENCE_TENANT / "reference" / "blobs" / "sha256" / sha[:2] / sha
+        bad += not (blob.is_file() and hashlib.sha256(blob.read_bytes()).hexdigest() == sha)
+    results.check("reference: every snapshot's original bytes are cached and verified",
+                  shas == 3 and bad == 0, f"{shas} blobs, {bad} bad")
+    with psycopg.connect(**{**PG, "user": "cube_reader", "password": CUBE_READER_PASSWORD},
+                         autocommit=True) as reader:
+        refused, detail = select_refused(reader, schema, "reference_payloads")
+    results.check("cube_reader refused on reference payloads in Bronze", refused, detail)
+    reference_isolation_checks(results, conn)
+
+
+def reference_rerun_checks(results: Results, before: dict, after: dict) -> None:
+    results.check("reference: an unchanged run is a successful check: snapshots and membership "
+                  "rows, no new version",
+                  after["ids"] == before["ids"] and after["changes"] == before["changes"]
+                  and after["snapshots"] == before["snapshots"] + 3
+                  and after["records"] == before["records"] + 7
+                  and after["payloads"] == before["payloads"],
+                  f"snapshots {before['snapshots']} -> {after['snapshots']}, records "
+                  f"{before['records']} -> {after['records']}")
+
+
+def reference_history_checks(results: Results, conn: psycopg.Connection,
+                             http: httpx.Client) -> None:
+    """State B, back to A, input gone (replay, then a failed refresh), another tenant's
+    manifest, then A restored."""
+    schema = f"{REFERENCE_TENANT}_bronze"
+    alpha = [REFERENCE_TENANT]
+    stats = provider_stats(http)
+
+    place_reference("b")
+    b_status = run_pipeline(http, alpha)
+    after_b = reference_state(conn)
+    results.check("reference: state B run succeeds", b_status == {REFERENCE_TENANT: "SUCCESS"},
+                  str(b_status))
+    results.check("reference: B gives changed, absent, new, an empty register's rows absent and "
+                  "a schema-version revision of the manifest",
+                  after_b["changes"] == {"codes.new": 4, "codes.changed": 1, "codes.absent": 1,
+                                         "pairs.new": 2, "pairs.absent": 2,
+                                         "manifest.new": 2, "manifest.changed": 1},
+                  str(after_b["changes"]))
+
+    place_reference("a")
+    a_status = run_pipeline(http, alpha)
+    after_a = reference_state(conn)
+    x1 = [r[0] for r in conn.execute(sql.SQL(
+        "select payload_hash from {} where record_type = 'codes' and record_key = 'X1' "
+        "order by version_seq").format(sql.Identifier(schema, "reference_versions"))).fetchall()]
+    versions = [r[0] for r in conn.execute(sql.SQL(
+        "select labels->>'schema_version' from {} where logical_key = 'register/codes' "
+        "order by fetched_at").format(sql.Identifier(schema, "reference_snapshots"))).fetchall()]
+    results.check("reference: back to A gives reappeared, absent and A -> B -> A in order",
+                  a_status == {REFERENCE_TENANT: "SUCCESS"}
+                  and after_a["changes"] == {"codes.new": 4, "codes.changed": 2,
+                                             "codes.absent": 2, "codes.reappeared": 1,
+                                             "pairs.new": 2, "pairs.absent": 2,
+                                             "pairs.reappeared": 2, "manifest.new": 2,
+                                             "manifest.changed": 2}
+                  and len(x1) == 3 and x1[0] == x1[2] != x1[1],
+                  f"{a_status}, {after_a['changes']}")
+    results.check("reference: each register snapshot carries the schema version it was read under",
+                  versions == ["1", "1", "2", "1"], str(versions))
+
+    # The input disappears: replay needs nothing from it.
+    folder, parked = REFERENCE_WORK / REFERENCE_TENANT, REFERENCE_WORK / "parked_alpha"
+    folder.rename(parked)
+    replay_status = run_pipeline(http, alpha, {"plumber/mode": "replay"})
+    results.check("reference: with the input gone, a replay-only run succeeds and changes nothing",
+                  replay_status == {REFERENCE_TENANT: "SUCCESS"}
+                  and reference_state(conn) == after_a, str(replay_status))
+
+    # A refresh now fails (no tenant folder) but replays first and marks nothing absent.
+    gone_status = run_pipeline(http, alpha)
+    after_gone = reference_state(conn)
+    results.check("reference: a missing folder fails the run, is recorded as a failed read and "
+                  "marks nothing absent",
+                  gone_status == {REFERENCE_TENANT: "FAILURE"}
+                  and reference_receipt("acquire").get("status") == "stopped"
+                  and last_reference_fetches(conn) == [("manifest", "local_error")]
+                  and after_gone["ids"] == after_a["ids"]
+                  and after_gone["fetches"] == after_a["fetches"] + 1,
+                  f"{gone_status}, {last_reference_fetches(conn)}")
+
+    # Another tenant's manifest in this tenant's folder: refused, no register read.
+    parked.rename(folder)
+    place_reference("cross_tenant")
+    cross_status = run_pipeline(http, alpha)
+    after_cross = reference_state(conn)
+    results.check("reference: a manifest naming another tenant is refused before any register "
+                  "is read",
+                  cross_status == {REFERENCE_TENANT: "FAILURE"}
+                  and last_reference_fetches(conn) == [("manifest", "invalid")]
+                  and after_cross["ids"] == after_a["ids"]
+                  and "tenant does not match" in reference_receipt("acquire").get("reason", ""),
+                  f"{cross_status}, {last_reference_fetches(conn)}")
+
+    # Restored: an unchanged check, and the whole history replays to the same ids.
+    place_reference("a")
+    back_status = run_pipeline(http, alpha)
+    after_back = reference_state(conn)
+    results.check("reference: restoring A is an unchanged check (no new version)",
+                  back_status == {REFERENCE_TENANT: "SUCCESS"}
+                  and after_back["ids"] == after_a["ids"]
+                  and after_back["changes"] == after_a["changes"], str(back_status))
+    again = run_pipeline(http, alpha, {"plumber/mode": "replay"})
+    results.check("reference: replaying the whole history again changes nothing",
+                  again == {REFERENCE_TENANT: "SUCCESS"} and reference_state(conn) == after_back,
+                  str(again))
+    results.check("reference: no provider request in any reference run",
+                  provider_stats(http) == stats, str(provider_stats(http)))
+    lock = (CACHE_DIR / "providers" / "reference" / "acquire.lock").is_file()
+    sessions = list((CACHE_DIR / "providers" / "reference" / "sessions").glob("*.json"))
+    results.check("reference: the source lock persists and every read session has its own id",
+                  lock and len(sessions) == len({p.stem for p in sessions}) == 7,
+                  f"lock {lock}, {len(sessions)} sessions")
+    reference_isolation_checks(results, conn)
+
+
 # --- main ----------------------------------------------------------------------------------
 
 def main() -> int:
@@ -628,6 +954,10 @@ def main() -> int:
     results.check("fixture tenants found", len(ids) >= 2 and MCP_TENANT in ids,
                   f"{ids}; MCP serves {MCP_TENANT}")
 
+    # 12a. Reference registers: state A for smoke_alpha, and smoke_beta's folder (never read).
+    place_reference("a")
+    place_reference("other", tenant=REFERENCE_OTHER)
+
     # 3. Pipeline, first run
     statuses = run_pipeline(http, ids)
     if not results.check("pipeline run 1 succeeds for every tenant",
@@ -655,6 +985,9 @@ def main() -> int:
                       and snap["gold_amount"] == snap["bronze_amount"],
                       f"gold {snap['gold.observations']} rows, {snap['gold_amount']}")
 
+    # 4b. Source-conformed Silver: only each tenant's applicable models (ADR 0020)
+    silver_source_checks(results, conn)
+
     # 5. Grants
     grant_checks(results, conn, ids)
 
@@ -666,6 +999,8 @@ def main() -> int:
                          autocommit=True) as reader:
         refused, detail = select_refused(reader, f"{SOURCE_TENANT}_bronze", "api_football_payloads")
         results.check("cube_reader refused on provider payloads in Bronze", refused, detail)
+    reference1 = reference_state(conn)
+    reference_first_checks(results, conn, stats1, reference1)
 
     # 6. Cube equals independent SQL on Bronze
     expected = {t: first[t]["bronze_amount"] for t in ids}
@@ -723,6 +1058,8 @@ def main() -> int:
         stats2 = provider_stats(http)
         sources2 = source_state(conn)
         second_source_checks(results, sources1, sources2, stats1, stats2)
+        silver_correction_checks(results, conn)
+        reference_rerun_checks(results, reference1, reference_state(conn))
 
         # 11c. Replay only: no provider request, nothing changes
         statuses = run_pipeline(http, [SOURCE_TENANT], {"plumber/mode": "replay"})
@@ -735,6 +1072,9 @@ def main() -> int:
                           source_state(conn) == sources2)
             cache_checks(results)
             downgrade_checks(results, conn, http, sources2)
+
+        # 12b. Reference registers: history, missing input, another tenant's manifest.
+        reference_history_checks(results, conn, http)
 
     conn.close()
     return report(results, started)

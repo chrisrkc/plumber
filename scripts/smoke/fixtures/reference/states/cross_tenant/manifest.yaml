@@ -1,0 +1,10 @@
+# Synthetic reference manifest naming ANOTHER tenant (test fixture only). Placed in
+# smoke_alpha's folder, it must be refused before any register is read. See ../../README.md.
+manifest_version: 1
+tenant: smoke_beta
+registers:
+  codes:
+    file: codes.csv
+    schema_version: 1
+    key: [code]
+    columns: [code, label, note]

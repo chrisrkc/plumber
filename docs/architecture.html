@@ -182,6 +182,7 @@
       </ol>
     </li>
     <li><a href="#security">6. Security and current limits</a></li>
+    <li><a href="#phase3-design">7. Phase 3 design (proposed)</a></li>
   </ol>
 </nav>
 
@@ -207,8 +208,8 @@
     <div class="fact"><b>Databases</b><span><code>warehouse</code> for data, <code>dagster</code> for Dagster's metadata</span></div>
     <div class="fact"><b>Database roles</b><span><code>plumber</code> writes, <code>cube_reader</code> reads Gold only, <code>dagster</code> owns its own database</span></div>
     <div class="fact"><b>Tenants</b><span>none committed: private files in <code>TENANTS_DIR</code>, over <code>config/defaults.yaml</code>; zero tenants is valid</span></div>
-    <div class="fact"><b>Sources</b><span>Football-Data and API-Football (Phase 1): acquired into a private cache (<code>CACHE_DIR</code>), replayed into versioned Bronze</span></div>
-    <div class="fact"><b>Models, metrics</b><span>none yet: empty catalogue; the whole chain is proven on synthetic fixtures by <code>just smoke</code></span></div>
+    <div class="fact"><b>Sources</b><span>Football-Data and API-Football (Phase 1): acquired into a private cache (<code>CACHE_DIR</code>), replayed into versioned Bronze; <code>reference</code> (Phase 2): a tenant's private CSV registers, read locally from <code>REFERENCE_DIR/&lt;tenant&gt;/</code> into the same cache and Bronze</span></div>
+    <div class="fact"><b>Models, metrics</b><span>Silver models and audits; no Gold models or metrics yet. The empty catalogue and whole chain are proven on synthetic fixtures by <code>just smoke</code></span></div>
   </div>
   <p>From a fresh clone: <code>just up</code> starts the stack (healthy with no tenants),
   <code>just test</code> runs the unit tests, and <code>just smoke</code> checks every layer end to end
@@ -229,23 +230,23 @@
   <div class="figure">
   <svg viewBox="0 0 1100 700" role="img" aria-labelledby="cd-title cd-desc">
     <title id="cd-title">Plumber component diagram</title>
-    <desc id="cd-desc">Tenant config files (private, over committed defaults) define Dagster's partitions and the tenants Cube accepts. Dagster's code location acquires provider responses into a private cache and runs dlt, which replays each enabled source's cache into the tenant's Bronze schema in the Postgres warehouse database, and dbt, which builds the Silver and Gold schemas. Cube reads Gold as the read-only cube_reader role and exposes public views. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
+    <desc id="cd-desc">Tenant config files (private, over committed defaults) define Dagster's partitions and the tenants Cube accepts. Dagster's code location acquires provider responses, and reads each tenant's private reference registers from its own read-only folder, into a private cache and runs dlt, which replays each enabled source's cache into the tenant's Bronze schema in the Postgres warehouse database, and dbt, which builds the Silver and Gold schemas. Cube reads Gold as the read-only cube_reader role and exposes public views. The MCP server queries Cube with a token for its tenant and answers AI clients. Dagster keeps its own metadata in a separate dagster database.</desc>
     <defs>
       <marker id="cf" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-flow"/></marker>
       <marker id="cc" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="m-ctl"/></marker>
     </defs>
 
     <!-- Cache -->
-    <rect class="g-cfg" x="20" y="18" width="210" height="52" rx="8"/>
-    <text class="t-title" x="36" y="40">CACHE_DIR (private)</text>
-    <text class="t-sub" x="36" y="58">original downloads · fetch ledger</text>
+    <rect class="g-cfg" x="20" y="18" width="300" height="52" rx="8"/>
+    <text class="t-title" x="36" y="40">CACHE_DIR · REFERENCE_DIR (private)</text>
+    <text class="t-sub" x="36" y="58">downloads, ledger (rw) · tenant registers (ro)</text>
     <path class="e-ctl" d="M120,70 V90" marker-end="url(#cc)"/>
 
     <!-- Config -->
-    <rect class="g-cfg" x="250" y="18" width="200" height="52" rx="8"/>
-    <text class="t-title" x="266" y="40">TENANTS_DIR/&lt;id&gt;.yaml</text>
-    <text class="t-sub" x="266" y="58">private, over config/defaults</text>
-    <path class="e-ctl" d="M450,44 H925 V330" marker-end="url(#cc)"/>
+    <rect class="g-cfg" x="340" y="18" width="200" height="52" rx="8"/>
+    <text class="t-title" x="356" y="40">TENANTS_DIR/&lt;id&gt;.yaml</text>
+    <text class="t-sub" x="356" y="58">private, over config/defaults</text>
+    <path class="e-ctl" d="M540,44 H925 V330" marker-end="url(#cc)"/>
     <text class="t-edge" x="933" y="306">known tenants</text>
 
     <!-- Dagster -->
@@ -361,7 +362,7 @@
     <thead><tr><th>Layer</th><th>Tool</th><th>Code</th><th>Runs in</th><th>Decision</th></tr></thead>
     <tbody>
       <tr><td>Storage</td><td>PostgreSQL 18.7</td><td><a href="../infra/postgres/init/01-init.sql"><code>infra/postgres/</code></a></td><td><code>postgres</code></td><td><a href="adr/0004-storage-postgres.md">ADR 0004</a></td></tr>
-      <tr><td>Ingestion</td><td>dlt 1.32, httpx 0.29 (acquisition)</td><td><a href="../pipelines/src/plumber/sources/contract.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a>, <a href="adr/0014-source-contract.md">0014</a>, <a href="adr/0016-source-acquisition-cache-and-replay.md">0016</a>, <a href="adr/0017-bronze-record-versions.md">0017</a></td></tr>
+      <tr><td>Ingestion</td><td>dlt 1.32, httpx 0.29 (acquisition)</td><td><a href="../pipelines/src/plumber/sources/contract.py"><code>pipelines/src/plumber/sources/</code></a>, <a href="../pipelines/src/plumber/ingest.py"><code>ingest.py</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0006-ingestion-dlt.md">ADR 0006</a>, <a href="adr/0014-source-contract.md">0014</a>, <a href="adr/0016-source-acquisition-cache-and-replay.md">0016</a>, <a href="adr/0017-bronze-record-versions.md">0017</a>, <a href="adr/0019-local-reference-acquisition.md">0019</a></td></tr>
       <tr><td>Modelling</td><td>dbt-core 1.12 with dbt-postgres 1.11</td><td><a href="../transform/dbt_project.yml"><code>transform/</code></a></td><td><code>dagster-code</code> (runs), <code>pipelines</code> (one-off)</td><td><a href="adr/0007-modelling-dbt.md">ADR 0007</a>, <a href="adr/0012-medallion-schemas.md">0012</a></td></tr>
       <tr><td>Orchestration</td><td>Dagster 1.13 with dagster-dbt 0.29</td><td><a href="../pipelines/src/plumber/definitions.py"><code>definitions.py</code></a>, <a href="../pipelines/dagster.yaml"><code>dagster.yaml</code></a></td><td><code>dagster-code</code>, <code>dagster-webserver</code>, <code>dagster-daemon</code></td><td><a href="adr/0008-orchestration-dagster.md">ADR 0008</a>, <a href="adr/0011-tenant-timezone-and-currency.md">0011</a>, <a href="adr/0018-tenant-schedules-and-source-assets.md">0018</a></td></tr>
       <tr><td>Semantic layer</td><td>Cube 1.6.78</td><td><a href="../semantic/cube.js"><code>semantic/</code></a></td><td><code>cube</code></td><td><a href="adr/0009-semantic-layer-cube.md">ADR 0009</a></td></tr>
@@ -528,11 +529,12 @@
   <p>Host ports come from <code>.env</code> (<code>DAGSTER_PORT</code>, <code>POSTGRES_PORT</code>,
   <code>CUBE_PORT</code>, <code>MCP_PORT</code>); the ports inside the containers never change. The
   tenants folder (<code>TENANTS_DIR</code>) is mounted read-only into <code>dagster-code</code>, <code>cube</code>
-  and <code>pipelines</code>; the acquisition cache (<code>CACHE_DIR</code>) read-write into
-  <code>dagster-code</code> and <code>pipelines</code> only. Acquisition is the only outbound traffic: HTTPS
-  from those two containers to the providers named in tenant files.</p>
+  and <code>pipelines</code>; the acquisition cache (<code>CACHE_DIR</code>) read-write and the private
+  reference registers (<code>REFERENCE_DIR</code>) read-only into <code>dagster-code</code> and
+  <code>pipelines</code> only. Acquisition is the only outbound traffic: HTTPS from those two containers
+  to the providers named in tenant files (reading reference registers is local and offline).</p>
   <p><code>just smoke</code> runs a second copy of these services as Compose project <code>plumber-smoke</code>,
-  on its own network (<code>plumber-smoke_default</code>) and volumes (its own cache too), with no published
+  on its own network (<code>plumber-smoke_default</code>) and volumes (its own cache and reference folder too), with no published
   ports, plus four test-only services (<code>cube-baseline</code>, <code>mcp-empty</code>,
   <code>mcp-unconfigured</code>, <code>fake-provider</code>) and the <code>smoke</code> runner. It reaches every service by name inside that network and never this stack.</p>
 </section>
@@ -619,6 +621,11 @@ just nuke            # stop and DELETE all data volumes (asks first; never neede
       <dd><a href="../infra/postgres/init/01-init.sql"><code>01-init.sql</code></a> creates the roles and databases.
       It runs <em>only</em> when the <code>pgdata</code> volume is empty, reading passwords from the environment
       with psql's <code>\getenv</code>.</dd>
+      <dt>Shared memory</dt>
+      <dd>Parallel queries keep dynamic shared memory in the container's <code>/dev/shm</code>.
+      <code>POSTGRES_SHM_SIZE</code> (default <code>1gb</code>) sets its limit, because Docker's 64&nbsp;MiB default
+      is too small for large dbt builds (<a href="adr/0024-postgres-shared-memory.md">ADR 0024</a>). It is a
+      limit, not a reservation; changing it recreates the container and keeps <code>pgdata</code>.</dd>
     </dl>
     <h4>How to use it</h4>
 <pre><code>just psql                 # psql as postgres, database warehouse
@@ -690,7 +697,7 @@ just ingest all                  # every tenant</code></pre>
   <div class="card" id="t-dbt">
     <h3>dbt <small>dbt-core 1.12, dbt-postgres 1.11</small> <span class="tag orch">modelling</span></h3>
     <p>Turns Bronze tables into tested Silver and Gold models. Runs once per tenant, with the tenant
-    passed in as a variable. No models ship yet (Silver comes with the Phase 2 contract), so a build is a no-op; the Bronze source declarations for the two providers are in place.</p>
+    and its enabled source names passed in as variables. The source-conformed Silver models of API-Football, Football-Data and the private reference registers run only for tenants that enable their sources (<a href="adr/0020-model-applicability.md">ADR 0020</a>); so do the conformed, participation, measurement, event and monitoring models, their normalised lineage and the persisted audit tables (evidence, populations, coverage, rule and dataset impact), built once per required-source set and checked against the <code>plumber.audit</code> library (<a href="adr/0022-persisted-audit-tables.md">ADR 0022</a>; Silver only, never readable by <code>cube_reader</code>). No Gold model ships yet.</p>
     <h4>Core concepts</h4>
     <dl class="concepts">
       <dt>Project and profile</dt>
@@ -722,7 +729,7 @@ just ingest all                  # every tenant</code></pre>
       <code>cube_reader</code> use the run's exact <code>&lt;tenant&gt;_gold</code> schema. Silver and Bronze get nothing.</dd>
       <dt>Manifest</dt>
       <dd>The image runs <code>dbt parse</code> at build time. Dagster reads the resulting
-      <code>manifest.json</code> and makes one asset per model (none while the project has no models).</dd>
+      <code>manifest.json</code> (every model enabled, <code>plumber_sources: '*'</code>) and makes one asset per model that applies to at least one tenant (none with zero tenants).</dd>
     </dl>
     <h4>How to use it</h4>
 <pre><code>just dbt &lt;tenant&gt;                         # dbt build for one tenant
@@ -1030,8 +1037,10 @@ $body = @{ query = @{
       <tr><td><code>MCP_TENANT</code></td><td>empty</td><td><code>mcp</code></td><td>the one tenant the MCP server answers for (<code>PLUMBER_MCP_TENANT</code>); empty = unconfigured</td></tr>
       <tr><td><code>TENANTS_DIR</code></td><td><code>./tenants</code> (no tenant files)</td><td>bind mount into <code>dagster-code</code>, <code>pipelines</code>, <code>cube</code></td><td>folder of tenant files; point it at a private folder outside the repo</td></tr>
       <tr><td><code>CACHE_DIR</code></td><td><code>./cache</code> (git- and docker-ignored)</td><td>read-write bind mount into <code>dagster-code</code>, <code>pipelines</code></td><td>private acquisition cache (original downloads, ledger, receipts); point it outside the repo and back it up</td></tr>
+      <tr><td><code>REFERENCE_DIR</code></td><td><code>./reference</code> (README only; git- and docker-ignored)</td><td>read-only bind mount into <code>dagster-code</code>, <code>pipelines</code></td><td>private reference registers, one folder per tenant (<code>&lt;tenant&gt;/manifest.yaml</code> + CSVs; <a href="contracts/reference.md">contract</a>); point it outside the repo and back it up; only tenants that enable <code>reference</code> are read</td></tr>
       <tr><td><code>API_FOOTBALL_KEY</code></td><td>empty</td><td><code>dagster-code</code>, <code>pipelines</code></td><td>API-Football key, named by <code>api_key_env</code> in a tenant file; read only while acquiring, never stored</td></tr>
       <tr><td><code>POSTGRES_PORT</code></td><td><code>5432</code></td><td>port mapping</td><td>host port for Postgres</td></tr>
+      <tr><td><code>POSTGRES_SHM_SIZE</code></td><td><code>1gb</code></td><td><code>postgres</code> (<code>shm_size</code>)</td><td>limit of the container's <code>/dev/shm</code> (parallel queries)</td></tr>
       <tr><td><code>DAGSTER_PORT</code></td><td><code>3000</code></td><td>port mapping, <code>dagster-code</code></td><td>host port for the UI; also the run links <code>just pipeline</code> prints</td></tr>
       <tr><td><code>CUBE_PORT</code></td><td><code>4000</code></td><td>port mapping</td><td>host port for Cube's REST API</td></tr>
       <tr><td><code>MCP_PORT</code></td><td><code>8000</code></td><td>port mapping</td><td>host port for the MCP endpoint (the server always listens on 8000 inside its container)</td></tr>
@@ -1060,6 +1069,8 @@ $body = @{ query = @{
       <tr><td><code>MCP_ALLOWED_HOSTS</code></td><td><code>localhost:*,127.0.0.1:*,mcp:*</code></td><td><code>mcp</code> service</td></tr>
       <tr><td><code>PLUMBER_TENANTS_DIR</code></td><td><code>/opt/plumber/tenants</code> (Cube: <code>/cube/tenants</code>)</td><td>services that read tenant files</td></tr>
       <tr><td><code>PLUMBER_CACHE_DIR</code></td><td><code>/opt/plumber/cache</code></td><td><code>x-acquire-env</code> in <a href="../compose.yaml"><code>compose.yaml</code></a></td></tr>
+      <tr><td><code>PLUMBER_REFERENCE_DIR</code></td><td><code>/opt/plumber/reference</code> (read-only)</td><td><code>x-acquire-env</code> in <a href="../compose.yaml"><code>compose.yaml</code></a></td></tr>
+      <tr><td>Reference register limits</td><td>manifest 256 KiB, 64 registers, 256 columns; files 16 MiB and 200 000 rows by default (hard caps 64 MiB, 1 000 000)</td><td><code>reference</code> source module; a tenant may tighten, not loosen</td></tr>
       <tr><td>Provider pacing and limits</td><td>per source (e.g. Football-Data ≥ 1 s apart, ≤ 2 sessions/week, ≥ 72 h; API-Football ≤ 2/s, daily reserve 500)</td><td>source config defaults; a tenant may tighten, not loosen, provider-imposed limits</td></tr>
       <tr><td><code>PLUMBER_DEFAULTS_FILE</code></td><td><code>/opt/plumber/config/defaults.yaml</code></td><td><a href="../pipelines/Dockerfile"><code>pipelines/Dockerfile</code></a></td></tr>
       <tr><td><code>DAGSTER_WEBSERVER_HOST</code>, <code>_PORT</code></td><td><code>dagster-webserver</code>, 3000</td><td><code>dagster-code</code> (for <code>just pipeline</code>)</td></tr>
@@ -1085,7 +1096,8 @@ $body = @{ query = @{
       <tr><td><a href="../pipelines/workspace.yaml"><code>pipelines/workspace.yaml</code></a></td><td>webserver, daemon</td><td>where the code location is (<code>dagster-code:4266</code>)</td></tr>
       <tr><td><a href="../pipelines/src/plumber/definitions.py"><code>pipelines/src/plumber/definitions.py</code></a></td><td>dagster-code</td><td>assets, partitions, job, schedules (from each tenant's <code>schedule</code>)</td></tr>
       <tr><td><a href="../pipelines/src/plumber/tenants.py"><code>pipelines/src/plumber/tenants.py</code></a></td><td>pipelines</td><td>tenant and defaults schema, merge, validation</td></tr>
-      <tr><td><a href="../pipelines/src/plumber/sources/registry.py"><code>pipelines/src/plumber/sources/registry.py</code></a></td><td>pipelines</td><td>which source modules are registered (<code>football_data</code>, <code>api_football</code>)</td></tr>
+      <tr><td><a href="../pipelines/src/plumber/sources/registry.py"><code>pipelines/src/plumber/sources/registry.py</code></a></td><td>pipelines</td><td>which source modules are registered (<code>football_data</code>, <code>api_football</code>, <code>reference</code>)</td></tr>
+      <tr><td><code>&lt;REFERENCE_DIR&gt;/&lt;id&gt;/manifest.yaml</code> (private)</td><td>pipelines (<code>reference</code> source)</td><td>a tenant's reference registers: names, files, keys, columns, schema versions (<a href="../reference/README.md">format</a>)</td></tr>
       <tr><td><a href="../pipelines/pyproject.toml"><code>pipelines/pyproject.toml</code></a>, <code>uv.lock</code></td><td>uv</td><td>Python dependencies for dlt, dbt and Dagster</td></tr>
       <tr><td><a href="../transform/dbt_project.yml"><code>transform/dbt_project.yml</code></a></td><td>dbt</td><td>layers (Silver, Gold), materialisations, grants, hooks</td></tr>
       <tr><td><a href="../transform/profiles.yml"><code>transform/profiles.yml</code></a></td><td>dbt</td><td>warehouse connection, from environment variables</td></tr>
@@ -1184,6 +1196,10 @@ sources: {}                 # registered source name -> settings; empty = load n
     <li>Raw provider data stays private: the cache (<code>CACHE_DIR</code>) and Bronze, never the repo, images
       or tests. Provider terms and request limits are in <a href="contracts/"><code>docs/contracts/</code></a>.</li>
     <li>Tenant files are private (outside the repo) and hold no secrets; config errors never echo values.</li>
+    <li>Reference registers (<code>REFERENCE_DIR</code>) are private: mounted read-only into the writer services
+      only, never in the repo, an image or dbt seeds. The <code>reference</code> source opens only the run tenant's
+      folder, refuses another tenant's manifest, paths outside the folder, symlinks and hard links, and never
+      echoes cell values or host paths (<a href="adr/0019-local-reference-acquisition.md">ADR 0019</a>).</li>
     <li>Every port is bound to <code>127.0.0.1</code>. Nothing uses TLS, and the Dagster UI and the MCP endpoint
       have no login: fine on a laptop, not for hosting.</li>
     <li>Whoever holds <code>CUBE_API_SECRET</code> can query any tenant. Only Cube and the MCP server get it (the
@@ -1192,8 +1208,63 @@ sources: {}                 # registered source name -> settings; empty = load n
   </ul>
 </section>
 
+<section id="phase3-design">
+  <h2>7. Phase 3 design (proposed, not deployed)</h2>
+  <p>The <a href="contracts/football-analytics.md">football analytics contract</a> describes
+    Argument Settling (descriptive questions with inspectable evidence) and Market Spotter
+    (assessment of supplied regulation-time home/draw/away prices). These are design targets;
+    the services, ports and permissions documented above remain the current runtime.</p>
+  <pre class="flowline"><code>Silver → dbt Gold facts/features/evidence → Cube → MCP → AI client
+                    ↓
+         Dagster training/validation → private versioned model artifacts
+
+AI client → MCP commands → internal application API → private application database
+                                      ↓
+                              assessment worker
+                   approved feature reads via MCP/Cube
+                                      ↓
+                         immutable results and outbox
+                                      ↓
+          internal application source → private cache/Bronze → dbt → Gold
+                                      ↓
+                        published reads through Cube/MCP</code></pre>
+  <ul>
+    <li><a href="adr/0025-gold-analytics-and-evidence.md">ADR 0025</a>: reusable Gold facts,
+      governed queries and immutable evidence. Approved coverage and audit projections live
+      in Gold; <code>cube_reader</code> gains no Silver or Bronze access.</li>
+    <li><a href="adr/0026-predictive-model-lifecycle.md">ADR 0026</a>: chronological model
+      validation, private artifacts and fixed releases. Suggestions require at least 5%
+      model-estimated expected return plus explicit evidence and sensitivity gates.</li>
+    <li><a href="adr/0027-application-commands-and-assessment-state.md">ADR 0027</a>: a narrow
+      internal command API, worker and separate private application database in the existing
+      Postgres instance. A registered optional source and dbt publish results; ready status
+      requires verified visibility through Cube. Workers do not write Gold directly.</li>
+  </ul>
+  <p>The command API would explicitly extend ADR 0010. Analytical reads remain through Cube;
+    MCP has no database credentials. Workers initially use tenant-bound MCP read tools for
+    approved features, without the cross-tenant Cube signing secret. No new service, setting,
+    grant, source or host port is introduced here. Concrete source/auth contracts, model
+    specifications and synthetic acceptance tests precede implementation.</p>
+</section>
+
+<section>
+  <h2>Phase 3 descriptive foundation (development)</h2>
+  <p>The current <code>fct_fixture_outcome</code> Gold projection retains one regulation-outcome
+    candidate per conformed fixture, with explicit exclusions. The private Cube cube exposes
+    seven retrospective measures through the public <code>football</code> view only for tenants
+    enabling API-Football, Football-Data and reference. Cube derives this capability from mounted
+    tenant configuration and partitions compiled models and caches by capability state.
+    Cube and pipelines bake in the same committed platform defaults; source enablement merges
+    under explicitly listed tenant sources, without adding sources.
+    <a href="contracts/fixture-outcome.md">Metric contract</a>;
+    <a href="adr/0028-semantic-source-capabilities.md">ADR 0028</a>.</p>
+  <p>These are current descriptive results, not immutable forecasts. No service, host port,
+    environment variable or database grant is added. Predictive releases and durable assessment
+    publication remain future slices.</p>
+</section>
+
 <footer>
-  Describes Plumber at v0.1 Phase 1 (sources to Bronze), 30 November 2026. Shorter text version:
+  Includes the v0.1 Phase 3 descriptive foundation in development, 3 December 2026. Shorter text version:
   <a href="architecture.md"><code>docs/architecture.md</code></a>. Decisions:
   <a href="adr/"><code>docs/adr/</code></a>. When the code and this page disagree, the code is right; please
   fix the page.

@@ -1,0 +1,16 @@
+# Synthetic-only tenant for the dedicated Gold/Cube integration probe.
+id: case_tenant
+name: Synthetic Gold case
+sources:
+  api_football:
+    api_key_env: SYNTHETIC_UNUSED_KEY
+    leagues: [7001]
+    seasons: [2026]
+    current_season: 2026
+    base_url: http://synthetic.invalid/api
+  football_data:
+    divisions: [XA]
+    seasons: [2026]
+    current_season: 2026
+    base_url: http://synthetic.invalid/csv
+  reference: {}

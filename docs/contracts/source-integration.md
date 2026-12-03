@@ -5,7 +5,8 @@ contract (`docs/contracts/<source>.md`), fill in every item, and get it reviewed
 Examples: [football-data.md](football-data.md), [api-football.md](api-football.md).
 Decisions behind it: ADRs [0014](../adr/0014-source-contract.md),
 [0016](../adr/0016-source-acquisition-cache-and-replay.md),
-[0017](../adr/0017-bronze-record-versions.md), [0018](../adr/0018-tenant-schedules-and-source-assets.md).
+[0017](../adr/0017-bronze-record-versions.md), [0018](../adr/0018-tenant-schedules-and-source-assets.md),
+[0019](../adr/0019-local-reference-acquisition.md) (local sources).
 
 ## Prompt
 
@@ -76,6 +77,26 @@ Every item needs an answer in the source contract; "not applicable" needs a reas
     gaps, quota stop, guard, resume, replay versions (including a correction), no secret
     stored, replay offline. No real provider data in the repo.
 
+## Local sources (acquisition kind `local`)
+
+A source whose input is the tenant's own private files, not a provider
+([ADR 0019](../adr/0019-local-reference-acquisition.md); example:
+[reference.md](reference.md)), sets `Acquisition(kind="local")`. Differences from the
+checklist above:
+
+- It reads only through `ctx.read_local(LocalRead(...))`: one plain file name in
+  `<REFERENCE_DIR>/<run tenant>/` (no paths, no symlinks or hard links, size-limited, never
+  truncated). `ctx.fetch` raises for it, no HTTP client exists, and the run executes under
+  the offline guard. Conversely a provider source can't call `read_local`.
+- Items 3, 7, 8 and 10 become "not applicable" with that reason (no secret, no pages, no
+  provider quota, no resume); state the file size and row limits instead. Item 2 is the
+  tenant's ownership; the data stays private.
+- The tenant id must be checked wherever the files name one, and the replay parser bound to
+  the run tenant (`SourceContext.tenant_id`).
+- A missing or refused file is a `local_error` ledger entry; decide (and document) when a
+  failed read makes the session `stopped`. Only a complete, authoritative snapshot may imply
+  absence.
+
 ## Platform guarantees a source gets for free
 
 | Concern | Where |
@@ -83,7 +104,8 @@ Every item needs an answer in the source contract; "not applicable" needs a reas
 | Content-addressed blobs, fsynced ledger (torn-line safe), receipts, provider lock (`flock`, fail closed) | `plumber/sources/cache.py` |
 | Pacing, retries, quota reserve, session cap, refresh guard, resume, partial outcomes, failure statuses, receipt notes | `plumber/sources/acquire.py` |
 | Bronze `fetches`, `snapshots`, `payloads` (JSONB), `records`, `versions` | `plumber/sources/cached.py` |
-| Offline replay guard | `plumber/sources/network.py` |
+| Offline replay guard (and offline local acquisition) | `plumber/sources/network.py` |
+| Tenant-confined, read-only local file access (`read_local`, kind `local`) | `plumber/sources/local.py`, `acquire.py` |
 | `just acquire|ingest|refresh`, Dagster refresh, `plumber/mode=replay` | `plumber/cli.py`, `ingest.py`, `definitions.py` |
 
 ## Done when

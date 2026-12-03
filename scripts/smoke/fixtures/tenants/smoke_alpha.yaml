@@ -1,6 +1,9 @@
 # Fixture tenant for the isolated smoke stack and unit tests. Synthetic data only.
 #
-# What: a test-only tenant that loads the synthetic fixture source, with its own timezone.
+# What: a test-only tenant that loads the synthetic fixture source, with its own timezone, and
+#   the private reference registers (`reference`), read from the smoke stack's own reference
+#   volume, which the smoke runner fills with the synthetic states in
+#   scripts/smoke/fixtures/reference/ (docs/adr/0019-local-reference-acquisition.md).
 # Why: platform tests run on synthetic fixtures, never on production tenants or demo data
 #   (docs/adr/0015-test-isolation-and-empty-catalogue.md).
 # Component: mounted read-only as the tenants folder of the smoke stack
@@ -17,3 +20,4 @@ sources:
     items: 12
     days: 120
     start_date: 2025-01-01
+  reference: {}

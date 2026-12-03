@@ -1,10 +1,11 @@
 """The Dagster code location loads for the production baseline and for synthetic fixtures.
 
 What: unit tests for plumber/definitions.py:
-    - Production baseline: the shipped dbt project has no models, and registered sources
-      that no tenant enables add nothing, so with no tenants (or a tenant with no sources)
-      the code location loads with no assets, no job, no partitions and no schedules. The
-      module-level `defs` (built from the image's empty tenants folder) is that baseline.
+    - Production baseline: the shipped project has source-qualified Silver and Gold, and
+      registered sources and models that no tenant needs add nothing, so with no tenants (or a
+      tenant with no sources) the code location loads with no assets, no job, no partitions and
+      no schedules. The module-level `defs` (built from the image's empty tenants folder) is that
+      baseline. Model applicability per tenant: test_model_applicability.py.
     - Fixtures: with the synthetic source, the fixture dbt project and the two fixture
       tenants, lineage runs Bronze -> Silver -> Gold with the expected groups, and the
       `pipeline` job and one `scheduled_pipeline_<tenant>` schedule per tenant exist, with
@@ -49,15 +50,17 @@ def manifest(project_dir: Path) -> Path:
 # --- production baseline ---------------------------------------------------------------
 
 
-def test_production_dbt_project_has_no_models():
-    assert manifest_model_count(manifest(PRODUCTION_TRANSFORM_DIR)) == 0
+def test_production_dbt_project_has_source_qualified_gold():
+    # Applicability and the empty no-source baseline remain covered independently.
+    assert manifest_model_count(manifest(PRODUCTION_TRANSFORM_DIR)) > 0
+    assert {p.stem for p in (PRODUCTION_TRANSFORM_DIR / "models" / "gold").glob("**/*.sql")} == {"fct_fixture_outcome"}
 
 
 def test_module_defs_is_the_empty_baseline():
     # pipelines-test points PLUMBER_TENANTS_DIR at an empty folder: the registered provider
     # sources add no asset, job or schedule.
     assert module.TENANTS == {}
-    assert module.REGISTRY.names() == ["api_football", "football_data"]
+    assert module.REGISTRY.names() == ["api_football", "football_data", "reference"]
     dg.Definitions.validate_loadable(module.defs)
     assert not has_pipeline_job(module.defs)
     assert list(module.defs.schedules or []) == []
@@ -85,7 +88,9 @@ def fixture_defs(registry, defaults):
 def test_fixture_definitions_load(synthetic_registry, defaults):
     _, defs = fixture_defs(synthetic_registry, defaults)
     dg.Definitions.validate_loadable(defs)
-    assert manifest_model_count(manifest(FIXTURE_TRANSFORM_DIR)) == 3
+    # The production models plus the three synthetic fixture models.
+    assert manifest_model_count(manifest(FIXTURE_TRANSFORM_DIR)) == (
+        manifest_model_count(manifest(PRODUCTION_TRANSFORM_DIR)) + 3)
 
 
 def test_lineage_runs_from_bronze_to_gold(synthetic_registry, defaults):
@@ -134,24 +139,33 @@ def test_schedule_from_tenant_config(synthetic_registry):
 
 
 def test_only_enabled_sources_get_assets(synthetic_registry, defaults):
-    # smoke_beta enables the provider sources, smoke_alpha only synthetic.
+    # smoke_beta enables the provider sources, smoke_alpha synthetic and reference.
     _, defs = fixture_defs(synthetic_registry, defaults)
     sources = {key.path[0] for key in defs.resolve_asset_graph().get_all_asset_keys()
                if len(key.path) == 2 and key.path[0] not in ("silver", "gold")}
-    assert sources == {"synthetic", "api_football", "football_data"}
+    assert sources == {"synthetic", "api_football", "football_data", "reference"}
     tenants = load_tenants(FIXTURE_TENANTS_DIR, defaults, synthetic_registry)
     alpha = {"smoke_alpha": tenants["smoke_alpha"]}
     defs = build_definitions(alpha, synthetic_registry, PRODUCTION_TRANSFORM_DIR)
     keys = defs.resolve_asset_graph().get_all_asset_keys()
-    assert {k.path[0] for k in keys} == {"synthetic"}
+    # Ingest assets of its two sources, and only the production models that read `reference`
+    # alone: the register models, the registry field rules, their lineage and the reference
+    # audit set.
+    assert {k.path[0] for k in keys} == {"synthetic", "reference", "silver"}
+    assert all((k.path[1].startswith("slv_reference__")
+               or k.path[1].startswith("slv_audit__ref__")
+               or k.path[1] in ("slv_football__registry_fields", "slv_lineage__registry_contributors",
+                               "slv_football__registry_field_sets", "slv_lineage__registry_parents"))
+               for k in keys if k.path[0] == "silver")
 
 
-def test_no_tenants_means_no_partitions_or_schedules(synthetic_registry):
+def test_no_tenants_means_no_assets_job_or_schedules(synthetic_registry):
+    # Even with models in the project: no tenant means no model applies to anyone.
     defs = build_definitions({}, synthetic_registry, FIXTURE_TRANSFORM_DIR)
     dg.Definitions.validate_loadable(defs)
-    job = defs.resolve_job_def(PIPELINE_JOB)
-    assert job.partitions_def.get_partition_keys() == []
-    assert list(defs.schedules) == []
+    assert list(defs.assets or []) == []
+    assert not has_pipeline_job(defs)
+    assert list(defs.schedules or []) == []
 
 
 def test_ingest_asset_skips_tenant_without_source(synthetic_registry, duckdb_destination):

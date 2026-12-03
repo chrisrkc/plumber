@@ -158,16 +158,30 @@ dbt tenant *args: env
 # Runs in its own Compose project (plumber-smoke): no host ports, its own volumes (including
 # its own acquisition cache), the throwaway settings in scripts/smoke/smoke.env, the synthetic
 # fixtures in scripts/smoke/fixtures/ and a fake provider instead of real ones. Steps: remove any earlier smoke project (after the ownership
-# check), start it fresh and wait until healthy, run scripts/smoke/smoke_test.py, then remove
-# it again. `run --no-deps` builds only the runner and leaves the services `up --wait` just
-# verified untouched. If a step fails, the smoke stack is left running for inspection
+# check), start it fresh and wait until healthy, run the synthetic audit-library demonstration
+# (plumber_fixtures.audit, inside the smoke stack's dagster-code container: in-memory, writes
+# nothing), run scripts/smoke/smoke_test.py, then the synthetic Silver cases
+# (plumber_fixtures.silver_cases, in dagster-code: in-memory case tenants replayed from scripted
+# responses into their own schemas and built with dbt, after the smoke test so they never
+# appear in its schema checks), then the conformed football cases (plumber_fixtures.conformed_cases,
+# likewise), then the participation/measurement/event cases (plumber_fixtures.participation_cases,
+# likewise), then the persisted-audit cases (plumber_fixtures.audit_cases: its own case tenant,
+# then the SQL-vs-plumber.audit equivalence over every case tenant's audit tables and over the
+# library's own scenario), then remove it again. `run --no-deps` builds only
+# the runner and leaves the services `up --wait` just verified untouched. If a step fails, the smoke stack is left running for inspection
 # (`just smoke-logs`); `just smoke-down` removes it. Your main stack is never touched.
 
 # Whole-stack smoke test on a fresh, isolated stack with synthetic data (no `just up` needed)
 smoke: _smoke-owned
     {{ smoke_compose }} down -v --remove-orphans
     {{ smoke_compose }} up -d --build --wait
+    {{ smoke_compose }} exec -T -e NODE_PATH=/cube/node_modules cube-baseline node /tmp/semantic_cases.js
+    {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.audit
     {{ smoke_compose }} run --rm --build --no-deps smoke
+    {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.silver_cases
+    {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.conformed_cases
+    {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.participation_cases
+    {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.audit_cases
     {{ smoke_compose }} down -v --remove-orphans
 
 # Remove the isolated smoke stack and its volumes (never the main stack)
@@ -185,7 +199,7 @@ smoke-logs service="":
 # org.plumber.smoke=true, or the recipe stops instead of deleting it. A failing docker
 # command also stops it. Names are matched exactly against `docker volume ls` (no name
 # filter, which would match substrings).
-smoke_volumes := smoke_project + "_pgdata " + smoke_project + "_dagster_storage " + smoke_project + "_cache"
+smoke_volumes := smoke_project + "_pgdata " + smoke_project + "_dagster_storage " + smoke_project + "_cache " + smoke_project + "_reference"
 smoke_refusal := "Refusing to clean up: these volumes lack the labels com.docker.compose.project=" + smoke_project + " and org.plumber.smoke=true; inspect them with docker volume inspect:"
 
 [windows]

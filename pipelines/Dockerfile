@@ -73,9 +73,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # compute_logs in dagster.yaml), so the user must own it to write there.
 # /opt/plumber/cache is the mount point of the acquisition cache (compose.yaml CACHE_DIR, or
 # the smoke stack's named volume, which copies this folder's ownership when first mounted).
+# /opt/plumber/reference is the (read-only) mount point of the private reference registers
+# (compose.yaml REFERENCE_DIR, or the smoke stack's named volume); it stays empty in images.
 RUN useradd --create-home --uid 1000 plumber \
- && mkdir -p /opt/dagster/home /opt/dagster/storage /opt/plumber/cache \
- && chown plumber:plumber /opt/dagster/home /opt/dagster/storage /opt/plumber/cache
+ && mkdir -p /opt/dagster/home /opt/dagster/storage /opt/plumber/cache /opt/plumber/reference \
+ && chown plumber:plumber /opt/dagster/home /opt/dagster/storage /opt/plumber/cache \
+    /opt/plumber/reference
 WORKDIR /opt/plumber/pipelines
 
 # Runtime: locked dependencies first (cached layer), then our code.
@@ -112,7 +115,7 @@ USER plumber
 # manifest lists none and definitions.py defines no dbt assets.
 # Build-time only (ARG, not ENV), redeclared in each stage that parses.
 ARG DBT_PARSE_ENV="WAREHOUSE_HOST=unused WAREHOUSE_DB=unused WAREHOUSE_USER=unused DBT_ENV_SECRET_WAREHOUSE_PASSWORD=unused"
-RUN env $DBT_PARSE_ENV dbt parse --quiet --vars '{tenant: manifest_build}'
+RUN env $DBT_PARSE_ENV dbt parse --quiet --vars "{tenant: manifest_build, plumber_sources: '*'}"
 # Default command only prints help; every compose service sets its own command, and the
 # justfile runs `plumber <subcommand>` in the `pipelines` service.
 CMD ["plumber", "--help"]
@@ -121,6 +124,7 @@ CMD ["plumber", "--help"]
 # Built for the pipelines-test service (`just test`). Layout (see pipelines/tests/conftest.py):
 #   /opt/plumber/fixtures/sources     the plumber_fixtures package (on PYTHONPATH)
 #   /opt/plumber/fixtures/tenants     the fixture tenant files
+#   /opt/plumber/fixtures/reference   synthetic reference register states (manifest + CSVs)
 #   /opt/plumber/fixture-transform    a copy of transform/ plus the fixture dbt models, parsed
 #   /opt/plumber/tenants              empty: the module-level code location is the
 #                                     zero-tenant baseline (PLUMBER_TENANTS_DIR in compose.yaml)
@@ -133,6 +137,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked
 COPY scripts/smoke/fixtures/sources /opt/plumber/fixtures/sources
 COPY scripts/smoke/fixtures/tenants /opt/plumber/fixtures/tenants
+COPY scripts/smoke/fixtures/reference /opt/plumber/fixtures/reference
 COPY --chown=plumber:plumber transform /opt/plumber/fixture-transform
 COPY --chown=plumber:plumber scripts/smoke/fixtures/transform /opt/plumber/fixture-transform
 RUN mkdir -p /opt/plumber/tenants
@@ -140,7 +145,7 @@ COPY pipelines/tests ./tests
 ENV PYTHONPATH=/opt/plumber/fixtures/sources
 USER plumber
 RUN cd /opt/plumber/fixture-transform \
- && env $DBT_PARSE_ENV dbt parse --quiet --project-dir . --vars '{tenant: manifest_build}'
+ && env $DBT_PARSE_ENV dbt parse --quiet --project-dir . --vars "{tenant: manifest_build, plumber_sources: '*'}"
 # pytest picks up its settings (testpaths, filterwarnings) from [tool.pytest.ini_options] in
 # pyproject.toml. dlt loads go to DuckDB in a temp folder; no database or network needed.
 CMD ["pytest", "-q"]
@@ -158,4 +163,4 @@ COPY --chown=plumber:plumber scripts/smoke/fixtures/transform /opt/plumber/trans
 ENV PYTHONPATH=/opt/plumber/fixtures/sources \
     PLUMBER_EXTRA_SOURCE_MODULES=plumber_fixtures.synthetic
 USER plumber
-RUN env $DBT_PARSE_ENV dbt parse --quiet --vars '{tenant: manifest_build}'
+RUN env $DBT_PARSE_ENV dbt parse --quiet --vars "{tenant: manifest_build, plumber_sources: '*'}"

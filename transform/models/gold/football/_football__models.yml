@@ -1,0 +1,30 @@
+models:
+  - name: fct_fixture_outcome
+    description: Current retrospective regulation outcomes; includes explicit excluded candidates. Not an immutable assessment snapshot.
+    columns:
+      - name: outcome_key
+        data_tests: [not_null, unique]
+      - name: fixture_key
+        data_tests: [not_null, unique]
+      - name: evidence_id
+        data_tests: [not_null]
+      - name: is_eligible
+        data_tests: [not_null]
+      - name: eligibility_state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [eligible, scope_not_eligible, not_completed_regulation, orientation_not_usable,
+                         missing_regulation_score, played_score_not_usable, outcome_not_usable,
+                         not_goal_measurement, invalid_goal_value, unknown_outcome]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "not is_eligible and (home_goals is not null or away_goals is not null or total_goals is not null or outcome is not null)"
+      - plumber_none_where:
+          arguments:
+            condition: "is_eligible and (home_goals is null or away_goals is null or total_goals <> home_goals + away_goals or outcome is null)"
+      - plumber_none_where:
+          arguments:
+            condition: "is_eligible and ((home_goals > away_goals and outcome <> 'home_win') or (home_goals = away_goals and outcome <> 'draw') or (home_goals < away_goals and outcome <> 'away_win'))"

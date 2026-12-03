@@ -3,10 +3,12 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0.1 Phase 1, sources to Bronze. The plumbing works end to end (provider →
+> **Status:** v0.1 Phase 3 development, the first descriptive Gold foundation. The plumbing works end to end (provider →
 > private cache → dlt Bronze → dbt Silver/Gold → Cube → MCP, orchestrated by Dagster, per
-> tenant). Two provider sources ship (Football-Data, API-Football); no model or metric ships
-> yet. A fresh stack runs with no tenants and an empty metric catalogue. The whole chain is
+> tenant). Football-Data, API-Football and local reference inputs feed source-conformed and
+> conformed Silver models, participation, measurements, events and persisted audits. The standard
+> Silver baseline is validated with synthetic fixtures and private cache-only replay. The first Gold projection exposes retrospective regulation outcomes and coverage for three-source tenants; see [its contract](docs/contracts/fixture-outcome.md). Predictions and immutable assessment publication remain pending. A fresh stack
+> runs with no tenants and an empty metric catalogue. The whole chain is
 > proven on synthetic data and a fake provider in an isolated test stack (`just smoke`).
 > Design: [docs/architecture.md](docs/architecture.md), and an illustrated guide with
 > diagrams, client access and configuration in `docs/architecture.html` (open it in a
@@ -15,7 +17,8 @@ served to AI clients over MCP.
 ## Prerequisites
 
 - Docker Desktop with the WSL2 backend (Windows), or Docker Engine with Compose v2.24 or
-  later (Linux). The running stack uses about 1 GB of memory; images take about 5 GB of disk.
+  later (Linux). The idle stack uses about 1 GB of memory; images take about 5 GB of disk.
+  Warehouse storage, memory and model runtime depend on the tenant's data and models.
   `just smoke` runs a second, temporary stack alongside it.
 - git
 - [just](https://github.com/casey/just): `winget install Casey.Just` on Windows.
@@ -83,6 +86,13 @@ Each writes a receipt into the cache. A rebuilt warehouse only needs `just inges
 delete the cache to "reset". Source contracts (terms, scope, limits, identity):
 [docs/contracts/](docs/contracts/); adding a source starts from
 [docs/contracts/source-integration.md](docs/contracts/source-integration.md).
+
+Private reference registers (tenant-owned CSV files such as reviewed mappings) use the
+`reference` source: set `REFERENCE_DIR` in `.env` to a private folder with one sub-folder per
+tenant (`<tenant>/manifest.yaml` plus the CSVs it declares; [reference/README.md](reference/README.md)),
+mounted read-only. `just acquire|refresh` reads them locally (no network) into the same cache
+and versioned Bronze ([docs/contracts/reference.md](docs/contracts/reference.md),
+[ADR 0019](docs/adr/0019-local-reference-acquisition.md)). Never put registers in the repo.
 
 ## Ask from an AI client
 
@@ -163,8 +173,12 @@ Without just, copy `.env.example` to `.env` yourself before the first `docker co
 
 Everything is set in `.env` (git-ignored); `.env.example` documents each variable. Tenant
 configs live in the private folder `TENANTS_DIR` points at (see "Add a tenant"), provider
-downloads in the private folder `CACHE_DIR` points at. The smoke
+downloads in the private folder `CACHE_DIR` points at, reference registers in the private
+folder `REFERENCE_DIR` points at. The smoke
 test uses its own settings, `scripts/smoke/smoke.env`, and never reads `.env`.
+
+Performance changes and their validation procedure are described in
+[Pipeline performance and safe benchmarking](docs/performance.md).
 
 ## Licence
 

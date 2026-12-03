@@ -3,16 +3,20 @@
 # What: the five tables the api_football source replays into <tenant>_bronze from the private
 #   acquisition cache (pipelines/src/plumber/sources/api_football.py, cached.py).
 # Why: Silver models (Phase 2) read Bronze only through these declarations
-#   (docs/adr/0012-medallion-schemas.md, docs/adr/0017-bronze-record-versions.md). No data
-#   tests here: tenants without this source also run `dbt build`, and dlt already enforces
-#   the primary keys by merging on them.
+#   (docs/adr/0012-medallion-schemas.md, docs/adr/0017-bronze-record-versions.md). Declared only
+#   for tenants that enable the source (config enabled, docs/adr/0020-model-applicability.md);
+#   no data tests here: dlt already enforces the primary keys by merging on them.
 # Component: dbt project (production).
-# Used by: nothing yet (no Silver models in Phase 1).
-# Uses: var('tenant').
+# Used by: models/silver/api_football/ (source-conformed Silver).
+# Uses: var('tenant'), var('plumber_sources').
 sources:
   - name: api_football
     description: API-Football v3 responses as observed (docs/contracts/api-football.md).
     schema: "{{ var('tenant') }}_bronze"
+    # Declared only for tenants that enable the source (ADR 0020): a model or test that
+    # reads it for any other tenant fails at parse instead of querying a missing table.
+    config:
+      enabled: "{{ var('plumber_sources') == '*' or 'api_football' in var('plumber_sources') }}"
     tables:
       - name: fetches
         identifier: api_football_fetches
