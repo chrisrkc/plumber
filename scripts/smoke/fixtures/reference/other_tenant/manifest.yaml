@@ -1,0 +1,11 @@
+# Synthetic reference manifest for smoke_beta (test fixture only). smoke_beta does not enable
+# the reference source, so nothing may ever read this folder; its marker value must never
+# appear in any tenant's Bronze or cache. See ../README.md.
+manifest_version: 1
+tenant: smoke_beta
+registers:
+  codes:
+    file: codes.csv
+    schema_version: 1
+    key: [code]
+    columns: [code, label, note]

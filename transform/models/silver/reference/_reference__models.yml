@@ -1,0 +1,148 @@
+# Source-conformed Silver models of the private reference registers (ADR 0019,
+# docs/contracts/reference.md, docs/contracts/silver-cleaning.md).
+#
+# What: descriptions and data tests of models/silver/reference/*.sql. Register rows carry their
+#   observed and active declaration; only is_active rows may be used.
+# Why: R-REF-01/02, R-LIN-01..03.
+# Component: dbt (tests run per tenant by `dbt build`, only when the model is enabled).
+# Used by: dbt; dagster-dbt.
+# Uses: macros/plumber_tests.sql, macros/plumber_reference.sql.
+models:
+  - name: slv_reference__record_checks
+    description: Per reference record (register row or declaration), last/first successful check and current version.
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key, source_record_key]}
+  - name: slv_reference__scope_checks
+    description: Per register (and the manifest), last complete read and failures since.
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key]}
+  - name: slv_reference__team_aliases
+    description: Current rows of register team_aliases with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__fixture_discrepancies
+    description: Current rows of register fixture_discrepancies with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__official_result_evidence
+    description: Current rows of register official_result_evidence with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__identity_mappings
+    description: Current rows of register identity_mappings with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__role_evidence
+    description: Current rows of register role_evidence with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__assessed_scopes
+    description: Current rows of register assessed_scopes with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__feed_evidence
+    description: Current rows of register feed_evidence with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__field_registry
+    description: Current rows of register field_registry with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__competition_scopes
+    description: Current rows of register competition_scopes with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple
+  - name: slv_reference__round_classifications
+    description: Current rows of register round_classifications with observed vs active declaration; use only is_active rows.
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+      - name: register_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, removed_from_manifest, held_declaration_changed, held_schema_incompatible,
+                         held_check_unknown, no_manifest]
+    data_tests:
+      - plumber_parent_tuple

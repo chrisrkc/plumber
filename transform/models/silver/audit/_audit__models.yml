@@ -1,0 +1,420 @@
+# Persisted audit tables (catalogue models 42-47, docs/contracts/audit.md, ADR 0022).
+#
+# What: tests of models/silver/audit/*.sql: unique grain keys and the plumber.audit input
+#   invariants the library refuses as AuditInputError (evaluated/not-evaluable within eligible,
+#   eligible within the population, affected within population/eligible/evaluated, the union
+#   within the population, every entry a population member, one category per rule version, one
+#   open version per record and scope, no payload hash on audit rows).
+# Why: the SQL summaries must never accept inputs the library would refuse (R-AUDIT-02).
+# Component: dbt (tests run per tenant by `dbt build` when the model is enabled).
+# Used by: dbt; dagster-dbt.
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_audit__ref__population_members
+    description: Population members of the reference audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__ref__populations
+    description: Model 44, one row per audit scope of the reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__ref__coverage
+    description: Model 45, one row per scope x rule of the reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__ref__entries
+    description: Model 42, one row per affected record x rule x resolution of the reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__ref__entry_lineage
+    description: Model 43, entry -> exact parent of the reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__ref__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the reference set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__ref__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null
+  - name: slv_audit__api__population_members
+    description: Population members of the api_football audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__api__populations
+    description: Model 44, one row per audit scope of the api_football set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__api__coverage
+    description: Model 45, one row per scope x rule of the api_football set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__api__entries
+    description: Model 42, one row per affected record x rule x resolution of the api_football set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__api__entry_lineage
+    description: Model 43, entry -> exact parent of the api_football set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__api__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the api_football set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__api__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the api_football set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null
+  - name: slv_audit__fd__population_members
+    description: Population members of the football_data audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__fd__populations
+    description: Model 44, one row per audit scope of the football_data set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__fd__coverage
+    description: Model 45, one row per scope x rule of the football_data set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__fd__entries
+    description: Model 42, one row per affected record x rule x resolution of the football_data set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__fd__entry_lineage
+    description: Model 43, entry -> exact parent of the football_data set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__fd__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the football_data set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__fd__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the football_data set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null
+  - name: slv_audit__api_ref__population_members
+    description: Population members of the api_football + reference audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__api_ref__populations
+    description: Model 44, one row per audit scope of the api_football + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__api_ref__coverage
+    description: Model 45, one row per scope x rule of the api_football + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__api_ref__entries
+    description: Model 42, one row per affected record x rule x resolution of the api_football + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__api_ref__entry_lineage
+    description: Model 43, entry -> exact parent of the api_football + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__api_ref__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the api_football + reference set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__api_ref__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the api_football + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null
+  - name: slv_audit__fd_ref__population_members
+    description: Population members of the football_data + reference audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__fd_ref__populations
+    description: Model 44, one row per audit scope of the football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__fd_ref__coverage
+    description: Model 45, one row per scope x rule of the football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__fd_ref__entries
+    description: Model 42, one row per affected record x rule x resolution of the football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__fd_ref__entry_lineage
+    description: Model 43, entry -> exact parent of the football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__fd_ref__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the football_data + reference set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__fd_ref__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null
+  - name: slv_audit__api_fd_ref__population_members
+    description: Population members of the api_football + football_data + reference audit set (view).
+    data_tests:
+      - plumber_unique_key: {columns: [dataset, record_source, record_id]}
+  - name: slv_audit__api_fd_ref__populations
+    description: Model 44, one row per audit scope of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id]}
+      - plumber_unique_key: {columns: [dataset, grain, as_of, segment]}
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null or population_records < 0"
+  - name: slv_audit__api_fd_ref__coverage
+    description: Model 45, one row per scope x rule of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              evaluated_records > eligible_records or not_evaluable_records > eligible_records
+              or evaluated_records + not_evaluable_records > eligible_records
+              or eligible_records < 0 or evaluated_records < 0 or not_evaluable_records < 0
+  - name: slv_audit__api_fd_ref__entries
+    description: Model 42, one row per affected record x rule x resolution of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id]}
+      - plumber_unique_key: {columns: [dataset, record_source, record_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              payload_hash is not null or logical_entry_count < 1
+              or record_id !~ '^[A-Za-z0-9][A-Za-z0-9_.:/@#=+-]{0,255}$'
+              or exists (select 1 from unnest(outcomes || handlings) as x(v) where x.v !~ '^[a-z][a-z0-9_]{0,62}$')
+              or (scope_family = 'history' and (facet_kind <> 'episode' or episodes is null
+                  or jsonb_array_length(episodes) <> logical_entry_count
+                  or exists (select 1 from jsonb_array_elements(episodes) as ep(v)
+                             where (ep.v ->> 'condition_since') is null or (ep.v ->> 'resolved_observed_at') is null
+                                or (ep.v ->> 'resolved_observed_at')::timestamptz <= (ep.v ->> 'condition_since')::timestamptz)))
+              or (episode_count > 1 and (condition_since is not null or resolved_observed_at is not null))
+  - name: slv_audit__api_fd_ref__entry_lineage
+    description: Model 43, entry -> exact parent of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [entry_id, contributor_seq]}
+      - plumber_none_where:
+          arguments:
+            condition: "(relation = 'derived_row' and parent_row_key is null) or (relation = 'source_version' and source_record_key is null) or (payload_hash is not null and version_id is null)"
+  - name: slv_audit__api_fd_ref__rule_impact
+    description: Model 46, RuleImpactRow per scope x rule x resolution of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_audit_invariants
+      - plumber_unique_key: {columns: [scope_id, rule_id, rule_version, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > eligible_records
+              or (resolution = 'open' and affected_records > evaluated_records)
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or eligible_records > population_records or payload_hash is not null
+  - name: slv_audit__api_fd_ref__dataset_impact
+    description: Model 47, DatasetImpactRow per scope x resolution x rule selection of the api_football + football_data + reference set.
+    data_tests:
+      - plumber_unique_key: {columns: [scope_id, rule_selection_id, resolution]}
+      - plumber_none_where:
+          arguments:
+            condition: >-
+              affected_records > population_records or affected_records > rule_affected_total
+              or (impact_pct is null) <> (impact_status <> 'computed')
+              or (cardinality(rules) = 0) <> (impact_status = 'no_rules') or payload_hash is not null

@@ -23,6 +23,12 @@
 tenants/*
 !tenants/README.md
 
+# Reference registers: none is committed. Real ones live in a private folder outside this
+# repo (REFERENCE_DIR in .env; docs/adr/0019). Only the README is tracked, so a register
+# dropped in here by mistake is never committed. Synthetic ones live in scripts/smoke/fixtures/.
+reference/*
+!reference/README.md
+
 # Python
 # Bytecode, virtual environments, tool caches and build output. Dependencies are installed
 # inside the images (uv), so a host .venv is never needed.

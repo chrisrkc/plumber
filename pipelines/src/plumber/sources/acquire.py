@@ -21,10 +21,17 @@ What: acquire_source() runs one source's Acquisition for one tenant under the pr
     max_guard_wait_seconds away (scheduler jitter), acquisition waits for it; otherwise it is
     blocked (a normal deferral). A session that ends stopped or interrupted is a failure
     (FAILED_STATUSES): callers replay the cache, then report it as failed.
+    A `local` acquisition (Acquisition.kind, docs/adr/0019-local-reference-acquisition.md)
+    has no HTTP client at all and runs under the offline guard: it reads the run tenant's
+    private files only through AcquireContext.read_local (plumber.sources.local), which
+    stores each file's bytes as a blob and records the read in the same ledger (ok, partial,
+    invalid, or local_error when the file is missing or refused), with the same sessions,
+    lock and receipts. fetch() refuses to run for it, and read_local() for a provider one.
 Why: docs/adr/0016-source-acquisition-cache-and-replay.md; docs/contracts/source-integration.md.
 Component: dlt ingestion, in the plumber-pipelines image (dagster-code and pipelines).
 Used by: plumber/ingest.py (acquire_tenant_source), source modules' Acquisition.run.
-Uses: httpx; plumber.sources.cache; plumber.sources.cached (Parsed, ResponseMeta).
+Uses: httpx; plumber.sources.cache; plumber.sources.cached (Parsed, ResponseMeta);
+    plumber.sources.local and plumber.sources.network (local acquisitions).
 """
 
 from __future__ import annotations
@@ -33,9 +40,11 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -49,7 +58,9 @@ from plumber.sources.cached import (
     ResponseMeta,
     cover_id,
 )
-from plumber.sources.contract import AcquisitionPolicy, SourceSpec
+from plumber.sources.contract import AcquisitionPolicy, SourceContractError, SourceSpec
+from plumber.sources.local import LocalInputError, TenantFolder, reference_root
+from plumber.sources.network import offline
 
 # Honest client identification; no browser disguise (docs/contracts/source-integration.md).
 USER_AGENT = "Plumber/0.1 (self-hosted private research data pipeline; polite, cached fetches)"
@@ -59,6 +70,8 @@ RESUMABLE = ("open", "interrupted")
 # (an expected provider gap); blocked is the refresh guard deferring, which is normal.
 # These two are failures: the run replays the cache, then fails visibly.
 FAILED_STATUSES = ("stopped", "interrupted")
+# Ledger outcome of a local read that produced no body (file missing, refused or too large).
+LOCAL_ERROR = "local_error"
 
 
 class GuardBlocked(Exception):
@@ -102,6 +115,22 @@ class Request:
     labels: dict[str, str] = field(default_factory=dict)
     secret_headers: dict[str, str] = field(default_factory=dict, repr=False)
     store: bool = True
+    parse: Callable[[ResponseMeta, bytes], Parsed] | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class LocalRead:
+    """One file read by a local acquisition from the run tenant's reference folder. `name`
+    is a plain file name in that folder (plumber.sources.local.FILE_NAME_PATTERN); it is
+    recorded as `url` `local:<name>`, never as a host path. A file over max_bytes is refused,
+    not truncated. params and labels are recorded in the ledger like a request's."""
+
+    endpoint: str
+    name: str
+    logical_key: str
+    max_bytes: int
+    params: dict[str, str] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
     parse: Callable[[ResponseMeta, bytes], Parsed] | None = field(default=None, repr=False)
 
 
@@ -169,14 +198,19 @@ class AcquireContext:
         cache: SourceCache,
         policy: AcquisitionPolicy,
         parse: Callable[[ResponseMeta, bytes], Parsed],
-        client: httpx.Client,
+        client: httpx.Client | None,
         slot: datetime,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = utc_now,
+        reference_dir: str | Path | None = None,
     ) -> None:
         self.spec, self.config, self.tenant_id = spec, config, tenant_id
         self.cache, self.policy, self._parse, self.client = cache, policy, parse, client
+        # provider: HTTP through fetch() only; local: files through read_local() only.
+        self.kind = spec.acquisition.kind if spec.acquisition else "provider"
+        self.reference_dir = reference_dir  # None: PLUMBER_REFERENCE_DIR, resolved per read
+        self.local_reads = 0  # files read by this invocation (local acquisitions)
         self.slot = slot  # the scheduled time, recorded only; the guard uses real start times
         self._clock, self._sleep, self._now = clock, sleep, now
         self._last_request: float | None = None
@@ -411,6 +445,10 @@ class AcquireContext:
 
     def fetch(self, request: Request) -> Fetched:
         """Send one request (with bounded retries) and record every attempt."""
+        if self.kind != "provider" or self.client is None:
+            raise SourceContractError(
+                f"{self.spec.name}: a local acquisition cannot send HTTP requests; it reads "
+                "files only through read_local")
         self._ensure_session(request.logical_key)
         parse = request.parse or self._parse
         headers = {"User-Agent": USER_AGENT, **request.secret_headers}
@@ -458,37 +496,72 @@ class AcquireContext:
                 entry = self._record(request, attempt, outcome="http_error",
                                      reason=reason, bytes=len(body), **common)
                 return Fetched(False, entry)
-            meta = ResponseMeta(endpoint=request.endpoint, params=request.params,
-                                labels=request.labels, logical_key=request.logical_key)
-            try:
-                parsed = parse(meta, body)
-            except Exception as exc:  # a malformed body is an invalid response, not a crash
-                parsed = Parsed(valid=False, issues=[f"parse error: {exc.__class__.__name__}"])
-            digest = self.cache.put_blob(body) if request.store else None
-            outcome = ("invalid" if not parsed.valid
-                       else "ok" if parsed.complete else "partial")
-            entry = self._record(
-                request, attempt, outcome=outcome,
-                reason="" if outcome == "ok" else ("; ".join(parsed.issues)[:500]
-                                                   or "incomplete response"),
-                sha256=digest, bytes=len(body),
-                covers=[cover_id(t, s) for t, s in parsed.covers] if parsed.valid else [],
-                issues=parsed.issues[:50],
-                # An uncached body (e.g. account status) leaves only the parser's summary.
-                summary=None if request.store else parsed.envelope, **common)
-            if parsed.valid:
-                self._covered.update(entry["covers"])
-                self._session_covered.update(entry["covers"])
-            if outcome == "ok":
-                self._ok_keys.add(request.logical_key)
-                self._session_ok.add(request.logical_key)
-                if digest:
-                    self._latest_ok[request.logical_key] = entry
-            if parsed.stop:
-                raise AcquisitionStopped(parsed.stop)
-            # ok means valid and complete; a partial body is kept but is not a success.
-            return Fetched(outcome == "ok", entry, parsed, body)
+            return self._accept(request, attempt, body, parse, common)
         raise AssertionError("unreachable")
+
+    def _accept(self, request: Request, attempt: int, body: bytes,
+                parse: Callable[[ResponseMeta, bytes], Parsed],
+                common: dict[str, Any]) -> Fetched:
+        """Parse, store and record a body (an HTTP 200 response or a local file)."""
+        meta = ResponseMeta(endpoint=request.endpoint, params=request.params,
+                            labels=request.labels, logical_key=request.logical_key)
+        try:
+            parsed = parse(meta, body)
+        except Exception as exc:  # a malformed body is an invalid response, not a crash
+            parsed = Parsed(valid=False, issues=[f"parse error: {exc.__class__.__name__}"])
+        digest = self.cache.put_blob(body) if request.store else None
+        outcome = ("invalid" if not parsed.valid
+                   else "ok" if parsed.complete else "partial")
+        entry = self._record(
+            request, attempt, outcome=outcome,
+            reason="" if outcome == "ok" else ("; ".join(parsed.issues)[:500]
+                                               or "incomplete response"),
+            sha256=digest, bytes=len(body),
+            covers=[cover_id(t, s) for t, s in parsed.covers] if parsed.valid else [],
+            issues=parsed.issues[:50],
+            # An uncached body (e.g. account status) leaves only the parser's summary.
+            summary=None if request.store else parsed.envelope, **common)
+        if parsed.valid:
+            self._covered.update(entry["covers"])
+            self._session_covered.update(entry["covers"])
+        if outcome == "ok":
+            self._ok_keys.add(request.logical_key)
+            self._session_ok.add(request.logical_key)
+            if digest:
+                self._latest_ok[request.logical_key] = entry
+        if parsed.stop:
+            raise AcquisitionStopped(parsed.stop)
+        # ok means valid and complete; a partial body is kept but is not a success.
+        return Fetched(outcome == "ok", entry, parsed, body)
+
+    # --- local files (Acquisition.kind == "local") --------------------------------------
+
+    def read_local(self, read: LocalRead) -> Fetched:
+        """Read one file from the run tenant's reference folder (plumber.sources.local),
+        store its bytes as a blob and record the read in the ledger, like a fetched body:
+        ok, partial or invalid by the parser's verdict, or local_error (no body) when the
+        file is missing, refused or too large. No network, no HTTP counters or pacing: a
+        local read is not a provider request."""
+        if self.kind != "local":
+            raise SourceContractError(
+                f"{self.spec.name}: a provider acquisition talks to its provider only "
+                "through fetch; read_local is for local acquisitions")
+        self._ensure_session(read.logical_key)
+        request = Request(endpoint=read.endpoint, url=f"local:{read.name}",
+                          logical_key=read.logical_key, params=read.params,
+                          labels=read.labels, parse=read.parse)
+        self.local_reads += 1
+        started = self._clock()
+        try:
+            folder = TenantFolder(reference_root(self.reference_dir), self.tenant_id)
+            body = folder.read(read.name, read.max_bytes)
+        except LocalInputError as exc:
+            entry = self._record(request, 1, outcome=LOCAL_ERROR, reason=str(exc)[:500],
+                                 duration_ms=int((self._clock() - started) * 1000))
+            return Fetched(False, entry)
+        common = {"http_status": None, "quota": {}, "content_type": None,
+                  "duration_ms": int((self._clock() - started) * 1000)}
+        return self._accept(request, 1, body, read.parse or self._parse, common)
 
 
 # --- running one source ---------------------------------------------------------------------
@@ -504,6 +577,7 @@ def acquire_source(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], datetime] = utc_now,
+    reference_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run spec.acquisition for one tenant and return the receipt (also saved in the cache).
 
@@ -511,26 +585,36 @@ def acquire_source(
     the cache filesystem can't lock), and re-raises unexpected errors after recording the
     session as interrupted. A stopped session is returned as a receipt; the caller decides
     when to fail (failure()), normally after replaying the cache.
+    A local acquisition gets no HTTP client (transport is ignored) and runs under the offline
+    guard; reference_dir overrides PLUMBER_REFERENCE_DIR (tests).
     """
     assert spec.acquisition is not None
+    local = spec.acquisition.kind == "local"
     policy = spec.acquisition.policy(config)
     started = now()
     slot = slot or started
     receipt: dict[str, Any] = {"kind": "acquire", "tenant": tenant_id, "source": spec.name,
+                               "acquisition_kind": spec.acquisition.kind,
                                "started_at": iso(started), "slot_at": iso(slot)}
     # follow_redirects=False: a followed hop would be an extra request outside pacing, the
     # caps and the ledger, and httpx would forward custom credential headers (e.g.
     # x-apisports-key) to whatever origin the Location names. Any future redirect support
     # must fetch each hop through AcquireContext.fetch and drop credentials across origins.
-    with cache.lock(), httpx.Client(
-        transport=transport, timeout=policy.timeout_seconds, follow_redirects=False,
-    ) as client:
+    def http_client() -> Any:  # created only once the lock is held, as before
+        return nullcontext(None) if local else httpx.Client(
+            transport=transport, timeout=policy.timeout_seconds, follow_redirects=False)
+
+    with cache.lock(), http_client() as client:
         ctx = AcquireContext(spec, config, tenant_id, cache, policy, spec.acquisition.parse,
-                             client, slot, clock=clock, sleep=sleep, now=now)
+                             client, slot, clock=clock, sleep=sleep, now=now,
+                             reference_dir=reference_dir)
         status, reason, error = "complete", "", None
         try:
             ctx.check_resume()  # before run: a refused resume sends nothing
-            spec.acquisition.run(config, ctx)
+            # A local acquisition may not reach the network at all (socket connects and DNS
+            # lookups raise OfflineError, recorded as interrupted).
+            with offline() if local else nullcontext():
+                spec.acquisition.run(config, ctx)
             if ctx.scopes["missing"]:
                 status = "complete_with_gaps"
         except GuardBlocked as exc:
@@ -549,7 +633,7 @@ def acquire_source(
             session_started_at=ctx.session["started_at"] if ctx.session else None,
             resumed=ctx.resumed, guard_wait_seconds=round(ctx.guard_wait, 3),
             requests=ctx.requests, session_requests=ctx.session_requests,
-            outcomes=ctx.outcomes, quota_remaining=ctx.quota_remaining,
+            local_reads=ctx.local_reads, outcomes=ctx.outcomes, quota_remaining=ctx.quota_remaining,
             quota_headers=ctx.quota_headers, torn_ledger_lines=ctx.torn_lines,
             scopes={k: len(v) for k, v in ctx.scopes.items()},
             missing=ctx.scopes["missing"][:RECEIPT_LIST_CAP], notes=ctx.notes,
@@ -566,6 +650,8 @@ def summary(receipt: dict[str, Any]) -> str:
     requests = f"requests {receipt['requests']}"
     if receipt.get("resumed"):
         requests += f" (session total {receipt.get('session_requests')})"
+    if receipt.get("acquisition_kind") == "local":
+        requests += f", local reads {receipt.get('local_reads', 0)}"
     parts = [f"status {receipt['status']}", requests,
              f"expected {s.get('expected', 0)}", f"fetched {s.get('fetched', 0)}",
              f"reused {s.get('reused', 0)}", f"missing {s.get('missing', 0)}"]

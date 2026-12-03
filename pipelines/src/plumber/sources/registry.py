@@ -7,7 +7,8 @@ What: SourceRegistry, a name -> SourceSpec map, and default_registry(), which bu
 Why: adding a source is a new module plus one line here, never an edit to the CLI, ingest or
     Dagster code (docs/adr/0014-source-contract.md). An explicit
     list, not package scanning or entry points: what runs is visible in one place.
-    Production ships Football-Data and API-Football (Phase 1); a tenant uses one only by
+    Production ships Football-Data and API-Football (Phase 1) and the private reference
+    registers (`reference`, a local acquisition, ADR 0019); a tenant uses one only by
     listing it under `sources`.
 Component: dlt ingestion and Dagster, inside the plumber-pipelines image.
 Used by: plumber/tenants.py (validates `sources.<name>` blocks), plumber/ingest.py,
@@ -34,6 +35,7 @@ from plumber.sources.contract import SourceContractError, SourceSpec
 BUILTIN_SOURCE_MODULES: tuple[str, ...] = (
     "plumber.sources.api_football",
     "plumber.sources.football_data",
+    "plumber.sources.reference",
 )
 
 # Extra modules (comma-separated import paths) for test images only.

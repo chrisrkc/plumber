@@ -7,8 +7,9 @@ Why: each source lives in its own module and describes itself with a SourceSpec 
     without source-specific code anywhere else
     (docs/adr/0014-source-contract.md). Sources with an acquisition step download into a
     private cache (cache.py, acquire.py) and replay it into versioned Bronze tables
-    (cached.py; ADRs 0016, 0017). Modules: football_data.py, api_football.py. The synthetic
-    test source lives in scripts/smoke/fixtures/sources/.
+    (cached.py; ADRs 0016, 0017). Modules: football_data.py, api_football.py (providers) and
+    reference.py (tenant-owned private CSV registers read locally from the tenant's folder,
+    local.py; ADR 0019). The synthetic test source lives in scripts/smoke/fixtures/sources/.
 Component: dlt ingestion, inside the plumber-pipelines image (dagster-code, pipelines and
     pipelines-test containers).
 Used by: plumber/tenants.py, plumber/ingest.py, plumber/definitions.py, plumber/cli.py, source

@@ -25,5 +25,5 @@ schedule:
 # Per-source defaults, keyed by registered source name. Merged under a tenant's
 # `sources.<name>` block only when the tenant lists that source; never enables a source on its
 # own. Each block is validated by the source module's typed config (registered:
-# football_data, api_football; their own defaults live in their modules).
+# football_data, api_football, reference; their own defaults live in their modules).
 source_defaults: {}

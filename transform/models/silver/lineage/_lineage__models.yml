@@ -1,0 +1,95 @@
+# Normalised lineage of derived Silver rows (docs/contracts/silver-cleaning.md, R-LIN-04).
+#
+# What: tests of models/silver/lineage/*.sql: each derived row's contributors are numbered
+#   uniquely and a contributor (provider, record, version or scope check) appears once per row;
+#   parent relations (registry field set members, measurement parents) are unique.
+# Why: R-LIN-04: exact contributors, no duplicates, no join multiplication.
+# Component: dbt (tests run per tenant by `dbt build` when the model is enabled).
+# Used by: dbt; dagster-dbt.
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_lineage__football_contributors
+    description: One row per football derived row x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      # one entry per observation: the same version under two different checks is two
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      # an absence or a scope check has no payload hash; a payload hash needs a version
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__player_contributors
+    description: One row per participation/measurement/event derived row x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__registry_contributors
+    description: One row per registry field rule x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__fd_values_contributors
+    description: One row per Football-Data registered value use x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__api_contributors
+    description: One row per API-Football-only derived row x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__fd_contributors
+    description: One row per Football-Data-only derived row x distinct contributor.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, contributor_seq]}
+      - plumber_unique_key:
+          columns: [derived_model, row_key, provider, source_record_type, source_scope_key,
+                    source_record_key, version_id, payload_hash, check_basis, last_checked_at,
+                    last_check_snapshot_id]
+      - plumber_none_where:
+          arguments:
+            condition: "payload_hash is not null and version_id is null"
+
+  - name: slv_lineage__registry_parents
+    description: Registry field set -> exact member registry rule rows (no opaque closure hash).
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, parent_seq]}
+      - plumber_unique_key: {columns: [row_key, parent_row_key]}
+
+  - name: slv_lineage__player_parents
+    description: Player measurement row -> registry field set and use-context parent rows.
+    data_tests:
+      - plumber_unique_key: {columns: [derived_model, row_key, parent_seq]}
+      - plumber_unique_key: {columns: [row_key, relation, parent_row_key]}

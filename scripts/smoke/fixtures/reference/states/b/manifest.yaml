@@ -1,0 +1,16 @@
+# Synthetic reference manifest, state B (test fixture only; no real register).
+# Differs from state A only in the codes register's schema_version (a manifest revision).
+# See ../../README.md.
+manifest_version: 1
+tenant: smoke_alpha
+registers:
+  codes:
+    file: codes.csv
+    schema_version: 2
+    key: [code]
+    columns: [code, label, note]
+  pairs:
+    file: pairs.csv
+    schema_version: 1
+    key: [left, right]
+    columns: [left, right, weight]

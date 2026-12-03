@@ -35,6 +35,10 @@ x-fixture-tenants: &fixture-tenants ./scripts/smoke/fixtures/tenants:/opt/plumbe
 # The smoke stack's own acquisition cache (a labelled volume), replacing compose.yaml's
 # CACHE_DIR bind mount at the same target, so smoke runs never read or write your cache.
 x-smoke-cache: &smoke-cache cache:/opt/plumber/cache
+# The smoke stack's own reference registers root (a labelled volume), replacing compose.yaml's
+# REFERENCE_DIR bind mount at the same target, read-only like it. The smoke runner fills it
+# with the synthetic states in scripts/smoke/fixtures/reference/ between runs.
+x-smoke-reference: &smoke-reference reference:/opt/plumber/reference:ro
 
 # Cube's settings, repeated for cube-baseline (YAML anchors don't cross files).
 x-cube-env: &cube-env
@@ -72,9 +76,11 @@ services:
   dagster-code:
     <<: *smoke-pipelines
     volumes:
-      # Same targets as compose.yaml's tenants and cache mounts, so these replace them.
+      # Same targets as compose.yaml's tenants, cache and reference mounts, so these
+      # replace them.
       - *fixture-tenants
       - *smoke-cache
+      - *smoke-reference
     environment:
       PLUMBER_DAGSTER_UI_URL: http://dagster-webserver:3000
     depends_on:
@@ -86,6 +92,7 @@ services:
     volumes:
       - *fixture-tenants
       - *smoke-cache
+      - *smoke-reference
 
   # Fake football data provider: synthetic CSV and JSON, never a real provider
   # (scripts/smoke/fixtures/providers/fake_provider.py). The smoke_beta fixture tenant points
@@ -200,10 +207,16 @@ services:
       FAKE_PROVIDER_URL: http://fake-provider:8080
       SMOKE_CACHE_DIR: /opt/plumber/cache
       SMOKE_API_KEY: ${API_FOOTBALL_KEY:?Missing in scripts/smoke/smoke.env}
+      SMOKE_REFERENCE_WORK: /opt/plumber/reference-work
+      SMOKE_REFERENCE_FIXTURES: /opt/plumber/reference-fixtures
     volumes:
       - *fixture-tenants
       # Read-only: the smoke test checks cached blobs against Bronze, never writes them.
       - cache:/opt/plumber/cache:ro
+      # The runner (only) writes the synthetic register states into the stack's reference
+      # volume, which dagster-code mounts read-only; the states come from the fixtures.
+      - reference:/opt/plumber/reference-work
+      - ./scripts/smoke/fixtures/reference:/opt/plumber/reference-fixtures:ro
     depends_on:
       fake-provider:
         condition: service_healthy
@@ -218,9 +231,9 @@ services:
       mcp-unconfigured:
         condition: service_healthy
 
-# Resolved names plumber-smoke_pgdata, plumber-smoke_dagster_storage and plumber-smoke_cache;
-# the justfile's smoke_volumes lists the same names for its ownership check, so change them
-# together.
+# Resolved names plumber-smoke_pgdata, plumber-smoke_dagster_storage, plumber-smoke_cache and
+# plumber-smoke_reference; the justfile's smoke_volumes lists the same names for its ownership
+# check, so change them together.
 volumes:
   pgdata:
     labels:
@@ -229,5 +242,8 @@ volumes:
     labels:
       org.plumber.smoke: "true"
   cache:
+    labels:
+      org.plumber.smoke: "true"
+  reference:
     labels:
       org.plumber.smoke: "true"

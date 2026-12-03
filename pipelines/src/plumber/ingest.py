@@ -6,6 +6,10 @@ What:
       is a cache-only replay: it runs under the offline guard (no network from Python, no
       provider secrets) and writes a replay receipt into the cache.
     - acquire_tenant_source() runs a source's acquisition step (provider -> private cache).
+    - dataset_load_lock() serialises the dlt replay/load of one tenant's Bronze dataset (a
+      Postgres session advisory lock keyed by the dataset name): several sources of one tenant
+      share `<tenant>_bronze`, its `_staging` schema and dlt's `_dlt_*` tables, and their first
+      loads would otherwise race creating them (docs/adr/0023-bronze-dataset-load-lock.md).
     - refresh_source() is acquisition followed by replay: what `plumber refresh` and every
       Dagster ingest run do. ingest_tenant / refresh_tenant loop over a tenant's enabled
       sources. A tenant with no enabled sources does nothing.
@@ -26,6 +30,8 @@ Uses: plumber.sources; plumber.tenants (Tenant); env vars WAREHOUSE_HOST, WAREHO
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -121,6 +127,53 @@ def pipeline_for(
     )
 
 
+def _postgres_connection(destination: Destination[Any, Any]) -> Any:
+    """A psycopg2 connection to a Postgres destination's database (its own session)."""
+    import psycopg2  # dlt's Postgres driver
+
+    creds = destination.config_params.get("credentials")
+    if isinstance(creds, str):
+        return psycopg2.connect(creds)
+    if not isinstance(creds, dict):  # configured elsewhere: the warehouse environment
+        creds = {"host": os.environ["WAREHOUSE_HOST"], "port": os.environ.get("WAREHOUSE_PORT", "5432"),
+                 "database": os.environ["WAREHOUSE_DB"], "username": os.environ["WAREHOUSE_USER"],
+                 "password": os.environ["WAREHOUSE_PASSWORD"]}
+    return psycopg2.connect(host=creds["host"], port=int(creds.get("port", 5432)), dbname=creds["database"],
+                            user=creds["username"], password=creds["password"],
+                            application_name="plumber_bronze_load_lock")
+
+
+@contextmanager
+def dataset_load_lock(destination: Destination[Any, Any], dataset: str) -> Iterator[None]:
+    """Hold the load lock of one destination dataset (one tenant's Bronze schema) while a dlt
+    pipeline loads into it.
+
+    Every source of a tenant loads into the same dataset; dlt creates the schema, its staging
+    schema and its shared `_dlt_*` tables on first use with plain DDL, so two first loads at
+    once can fail on Postgres's catalog uniqueness (a cold tenant with several sources started
+    together). The lock is a Postgres session advisory lock keyed by the dataset name only: the
+    loads of one dataset take turns, other tenants never wait, and acquisition (provider
+    requests, provider locks and guards) is outside it and stays concurrent. Taken on a separate
+    session, it is released when the load ends or the process dies (no takeover, no stale
+    lock). Other destinations (DuckDB in tests) are single-process: no lock."""
+    if not str(destination.destination_type).endswith(".postgres"):
+        yield
+        return
+    conn = _postgres_connection(destination)
+    try:
+        conn.autocommit = True
+        key = f"plumber.bronze_load:{dataset}"
+        with conn.cursor() as cur:
+            cur.execute("select pg_advisory_lock(hashtextextended(%s, 0))", (key,))
+        try:
+            yield
+        finally:
+            with conn.cursor() as cur:
+                cur.execute("select pg_advisory_unlock(hashtextextended(%s, 0))", (key,))
+    finally:
+        conn.close()
+
+
 def ingest_source(
     tenant: Tenant,
     spec: SourceSpec,
@@ -150,7 +203,9 @@ def ingest_source(
                 f"source {spec.name}: resources {sorted(produced)} differ from the declared "
                 f"tables {sorted(declared)}"
             )
-        info = pipeline.run(source)
+        # loads into the tenant's shared Bronze dataset take turns (dataset_load_lock)
+        with dataset_load_lock(destination, pipeline.dataset_name):
+            info = pipeline.run(source)
     info.raise_on_failed_jobs()
     tables = spec.bronze_tables()
     # Rows dlt normalized (i.e. wrote) in this run, per table.

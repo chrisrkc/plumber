@@ -18,8 +18,18 @@ progress, in phases planned outside this repo. Phase 0 resets the platform: the 
 tenants, fake-data source and demo models are gone; the platform ships no source, model or
 metric, runs with zero tenants and an empty catalogue, and is proven end to end on
 synthetic fixtures in an isolated smoke stack. Phase 1 adds the Football-Data and API-Football
-sources: acquisition into a private cache, replay into versioned Bronze. No Silver or Gold
-models or metrics until their Phase 2 and 3 contracts are agreed.
+sources: acquisition into a private cache, replay into versioned Bronze. Phase 2 (standard
+cleaned baseline, verified 2026-12-02) adds the audit library and the
+`reference` source: tenant-owned private CSV registers read locally from
+`<REFERENCE_DIR>/<tenant>/` and versioned in Bronze (ADR 0019), and the source-conformed
+Silver models (`transform/models/silver/<source>/`, contract `docs/contracts/silver-cleaning.md`),
+which run only for tenants that enable their sources (ADR 0020), and the conformed
+football models (`transform/models/silver/football/`: team crosswalk, fixture links and their
+history, conformed fixtures, played scores, official results; ADR 0021) for tenants with all
+three sources. It also includes participation, roles, measurements, event counts, rollups,
+monitoring and persisted audit evidence, populations, coverage and impact summaries. Synthetic
+checks and private cache-only replay validate the baseline. No Gold models or
+metrics yet; Gold needs its Phase 3 contract.
 
 ## Repo map
 
@@ -27,13 +37,14 @@ models or metrics until their Phase 2 and 3 contracts are agreed.
 |---|---|
 | `config/` | Committed platform defaults (`defaults.yaml`) and the blank tenant template. |
 | `tenants/` | README only. Tenant files live in a private folder (`TENANTS_DIR`). |
-| `pipelines/` | Python package `plumber`: tenant config, source contract and registry, provider sources, acquisition cache and replay, dlt ingestion, Dagster definitions. |
-| `transform/` | dbt project: Bronze source declarations, Silver and Gold models (none yet). |
+| `reference/` | README only. Reference registers live in a private folder (`REFERENCE_DIR`). |
+| `pipelines/` | Python package `plumber`: tenant config, source contract and registry, provider sources, the local `reference` source, acquisition cache and replay, dlt ingestion, Dagster definitions, audit library (`plumber.audit`, contract `docs/contracts/audit.md`; persisted dbt audits implement the same semantics). |
+| `transform/` | dbt project: Bronze source declarations, source-conformed and conformed football Silver models, shared cleaning and lineage macros; Gold models (none yet). |
 | `semantic/` | Cube config and data model (no cubes or views yet). |
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
 | `scripts/smoke/` | Isolated smoke stack (overlay, env, own image) and every synthetic test fixture (`fixtures/`). |
-| `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change), decision records in `adr/` and source contracts in `contracts/`. |
+| `docs/` | `architecture.md`, `architecture.html` (diagrams, client access, config guide; update it when services, ports or settings change), decision records in `adr/`, source contracts and the audit contract in `contracts/`. |
 
 ## Commands
 
@@ -101,6 +112,13 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   (start from `source-integration.md`). Don't re-download completed periods to "test":
   replay the cache, or use the smoke fake provider. Never print the API key, `.env` or
   request headers; never copy raw provider data into the repo or tests.
+- **Local sources (ADR 0019):** `Acquisition(kind="local")` reads the run tenant's private
+  files only through `AcquireContext.read_local` (`<REFERENCE_DIR>/<tenant>/`, plain names,
+  no symlinks or hard links, size-limited); it has no HTTP client, runs offline, and can't
+  call `fetch` (nor a provider source `read_local`). Reference registers (`reference`
+  source) stay private: never in the repo, images, dbt seeds or tests (synthetic states only,
+  under `scripts/smoke/fixtures/reference/`). A row is absent only after a complete register
+  snapshot; a failed or invalid read fails the run after replay and keeps earlier versions.
 - **Orchestration:** every Dagster asset is partitioned by tenant. Assets call the same
   functions as the CLI (`refresh_source`, dbt with the tenant var); don't fork the logic.
   `build_definitions` leaves out what has nothing to do (no enabled sources: no ingest
@@ -108,13 +126,23 @@ Every recipe is a thin `docker compose` wrapper; read the `justfile` for the raw
   `plumber/mode=replay` skips acquisition. A new or removed tenant file, a changed
   `timezone` or `schedule`, or a newly enabled source needs `just reload-tenants` (between
   runs); `just up` doesn't recreate Dagster for changed file contents, only for a changed
-  `TENANTS_DIR` or `CACHE_DIR`.
+  `TENANTS_DIR`, `CACHE_DIR` or `REFERENCE_DIR`. Edited register files need nothing: each
+  run reads them.
 - **dbt layers:**
   - `models/bronze/<source>/`: source declarations only (`schema: "{{ var('tenant') }}_bronze"`).
     dbt never writes Bronze; a model there fails to compile.
-  - `models/silver/`: cleaned, conformed entities (tables). Naming per the Phase 2 contract.
+  - `models/silver/`: cleaned, conformed entities (tables). Naming and rules per
+    `docs/contracts/silver-cleaning.md`: raw/typed/state columns, exact casts, version-scoped
+    observation keys, nothing deduplicated or filled silently.
+  - **Applicability (ADR 0020):** every model starts with
+    `{{ plumber_model(requires_sources=[...]) }}` naming exactly the sources it reads (directly
+    or through its parents), and every Bronze source declaration has the
+    `config: enabled` line keyed on `var('plumber_sources')`. dbt then builds a model only for
+    tenants that enable all its sources; Dagster makes it an asset only if it applies to some
+    tenant. Unit tests fail on a missing or wrong declaration.
   - `models/gold/`: what Cube reads (tables, `fct_` / `dim_`). Every model has tests on its keys.
-  - Run dbt through `plumber dbt <tenant>` / `just dbt`, which sets the tenant var.
+  - Run dbt through `plumber dbt <tenant>` / `just dbt`, which sets the tenant and
+    `plumber_sources` vars (a missing `plumber_sources` is a compile error).
     Never hard-code a schema; `generate_schema_name` builds `<tenant>_<layer>`.
 - **The semantic layer is the only way out.** The MCP server calls Cube's API, never
   Postgres, and never accepts SQL. New metrics go in `semantic/`, not in MCP code.

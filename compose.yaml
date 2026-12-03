@@ -17,9 +17,10 @@
 #   - Build files: pipelines/Dockerfile (context: repo root, so the root .dockerignore
 #     applies), semantic/Dockerfile, serving/Dockerfile.
 #   - Bind mounts: read-only config (infra/postgres/init/ and the tenants folder, TENANTS_DIR,
-#     default ./tenants, which holds no tenant files: point it at a private folder) and the
-#     private acquisition cache (CACHE_DIR, read-write, writer services only). The uv-lock
-#     tool also mounts the Python projects.
+#     default ./tenants, which holds no tenant files: point it at a private folder), the
+#     private acquisition cache (CACHE_DIR, read-write, writer services only) and the private
+#     reference registers (REFERENCE_DIR, default ./reference, read-only, writer services
+#     only). The uv-lock tool also mounts the Python projects.
 #   - Named volumes: pgdata, dagster_storage.
 #
 # The smoke test is not defined here: it runs in its own Compose project (plumber-smoke)
@@ -68,11 +69,13 @@ x-warehouse-env: &warehouse-env
   DBT_ENV_SECRET_WAREHOUSE_PASSWORD: ${PLUMBER_DB_PASSWORD:?Missing in .env}
 
 # Source acquisition (ADR 0016), for the writer services only (dagster-code, pipelines): the
-# private cache path and the provider secrets that tenant files name. Cube, MCP and the other
-# Dagster services never get these. An empty API_FOOTBALL_KEY only fails acquisition;
-# replaying the cache never needs it.
+# private cache path, the private reference root (ADR 0019) and the provider secrets that
+# tenant files name. Cube, MCP and the other Dagster services never get these. An empty
+# API_FOOTBALL_KEY only fails acquisition; replaying the cache never needs it or the
+# reference root.
 x-acquire-env: &acquire-env
   PLUMBER_CACHE_DIR: /opt/plumber/cache
+  PLUMBER_REFERENCE_DIR: /opt/plumber/reference
   API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:-}
 
 # Tenant configs, mounted read-only. TENANTS_DIR (from .env) can point at a private folder
@@ -82,6 +85,12 @@ x-tenants-volume: &tenants-volume ${TENANTS_DIR:-./tenants}:/opt/plumber/tenants
 # read-write. CACHE_DIR (from .env) should point outside this public repo; the default
 # ./cache is git- and docker-ignored. Nothing in Plumber deletes from it.
 x-cache-volume: &cache-volume ${CACHE_DIR:-./cache}:/opt/plumber/cache
+# Private reference registers (ADR 0019): one folder per tenant, `<REFERENCE_DIR>/<tenant>/`
+# with manifest.yaml and CSV files, read only by the `reference` source of a tenant that
+# enables it. Read-only, writer services only. REFERENCE_DIR (from .env) should point
+# outside this public repo; the default ./reference holds only a README (no registers), so
+# the stack starts the same with no tenant using it.
+x-reference-volume: &reference-volume ${REFERENCE_DIR:-./reference}:/opt/plumber/reference:ro
 
 services:
   # --- Storage ---------------------------------------------------------------------------
@@ -93,6 +102,12 @@ services:
   postgres:
     image: postgres:18.7
     restart: unless-stopped
+    # Size limit of the container's /dev/shm, where Postgres puts the dynamic shared memory of
+    # parallel queries. Docker's 64 MiB default is too small for large dbt builds: they fail
+    # with "could not resize shared memory segment" (ADR 0024). A limit, not a reservation:
+    # memory is used only while queries need it. Changing it recreates this container; the
+    # pgdata volume is kept.
+    shm_size: ${POSTGRES_SHM_SIZE:-1gb}
     environment:
       # Superuser for bootstrap and admin. The image creates it on first start and runs the
       # init scripts as it.
@@ -135,7 +150,8 @@ services:
   # gRPC port 4266 is internal only (not published); dagster-webserver and dagster-daemon
   # find it through pipelines/workspace.yaml (host dagster-code, port 4266). Runs launched
   # by DefaultRunLauncher execute as subprocesses here, so this is the only Dagster service
-  # with warehouse credentials, provider secrets, the tenants folder and the cache.
+  # with warehouse credentials, provider secrets, the tenants folder, the cache and the
+  # reference registers.
   dagster-code:
     <<: *pipelines-image
     restart: unless-stopped
@@ -156,6 +172,8 @@ services:
       - *tenants-volume
       # Scheduled and UI runs acquire into, and replay from, the private cache.
       - *cache-volume
+      # Read by the reference source's acquisition only (never by replay).
+      - *reference-volume
       # Step outputs and compute logs (pipelines/dagster.yaml), shared with the webserver so
       # the UI can show logs of runs executed here.
       - dagster_storage:/opt/dagster/storage
@@ -314,7 +332,8 @@ services:
 
   # `just acquire|ingest|refresh`, `just dbt`, `just tenants`. In the "jobs" profile, so
   # `docker compose up` doesn't start it.
-  # Same image, warehouse credentials, cache and provider secrets as dagster-code, so the CLI
+  # Same image, warehouse credentials, cache, reference registers and provider secrets as
+  # dagster-code, so the CLI
   # runs the same code (acquire/refresh/ingest, dbt with the tenant var) outside Dagster. The
   # command comes from the justfile (`plumber ...`); the image default is `plumber --help`.
   pipelines:
@@ -325,6 +344,7 @@ services:
     volumes:
       - *tenants-volume
       - *cache-volume
+      - *reference-volume
     depends_on:
       postgres:
         condition: service_healthy

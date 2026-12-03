@@ -1,0 +1,5 @@
+code,label,note
+X1,Alpha one,
+X2,"Alpha, two","  padded  "
+X3,Gamma é,"line1
+line2"

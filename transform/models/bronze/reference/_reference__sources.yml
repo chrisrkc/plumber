@@ -1,0 +1,37 @@
+# Declares the private reference Bronze tables as dbt source `reference`.
+#
+# What: the five tables the reference source replays into <tenant>_bronze from the private
+#   acquisition cache (pipelines/src/plumber/sources/reference.py, cached.py): the tenant's
+#   manifest and CSV registers as observed, with version history.
+# Why: Silver models (Phase 2) read the registers only through these declarations, never from
+#   dbt seeds (docs/adr/0019-local-reference-acquisition.md, docs/adr/0017-bronze-record-versions.md).
+#   Declared only for tenants that enable the source (config enabled,
+#   docs/adr/0020-model-applicability.md); no data tests here: dlt already enforces the
+#   primary keys by merging on them.
+# Component: dbt project (production).
+# Used by: models/silver/reference/ (register rows and ledger checks).
+# Uses: var('tenant'), var('plumber_sources').
+sources:
+  - name: reference
+    description: Private reference registers as observed (docs/contracts/reference.md).
+    schema: "{{ var('tenant') }}_bronze"
+    # Declared only for tenants that enable the source (ADR 0020): a model or test that
+    # reads it for any other tenant fails at parse instead of querying a missing table.
+    config:
+      enabled: "{{ var('plumber_sources') == '*' or 'reference' in var('plumber_sources') }}"
+    tables:
+      - name: fetches
+        identifier: reference_fetches
+        description: Every local read (ok, partial, invalid, local_error). Key fetch_id.
+      - name: snapshots
+        identifier: reference_snapshots
+        description: Every cached manifest or register file, parsed (envelope, validity, issues, schema_version label). Key snapshot_id.
+      - name: payloads
+        identifier: reference_payloads
+        description: Distinct register rows (column -> original string) and register declarations, JSONB. Key payload_hash.
+      - name: records
+        identifier: reference_records
+        description: Rows per snapshot (every successful check). Key snapshot_id, record_type (register or manifest), scope_key, record_key (row key).
+      - name: versions
+        identifier: reference_versions
+        description: Row and declaration version history (new, changed, absent, reappeared). Key version_id.

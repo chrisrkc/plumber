@@ -1,0 +1,16 @@
+# Synthetic reference manifest, state A (test fixture only; no real register).
+# Used by pipelines/tests/test_reference.py and scripts/smoke/smoke_test.py, which copy it
+# into <reference root>/smoke_alpha/. See ../../README.md.
+manifest_version: 1
+tenant: smoke_alpha
+registers:
+  codes:
+    file: codes.csv
+    schema_version: 1
+    key: [code]
+    columns: [code, label, note]
+  pairs:
+    file: pairs.csv
+    schema_version: 1
+    key: [left, right]
+    columns: [left, right, weight]

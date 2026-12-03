@@ -1,0 +1,65 @@
+# Source-conformed Silver models of Football-Data (docs/contracts/silver-cleaning.md).
+#
+# What: descriptions and data tests of models/silver/football_data/*.sql (unique grain keys,
+#   parent tuples, payload hash exactly when a payload exists, odds vocabulary).
+# Why: R-LIN-01..03, R-ODDS-01..09.
+# Component: dbt (tests run per tenant by `dbt build`, only when the model is enabled).
+# Used by: dbt; dagster-dbt.
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_football_data__record_checks
+    description: Per FD source record, last/first successful check and current version (R-LIN-03).
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key, source_record_key]}
+  - name: slv_football_data__scope_checks
+    description: Per FD division/season scope, last complete check and failures since (R-LIN-03).
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key]}
+  - name: slv_football_data__match_versions
+    description: Every version of FD match records, absent transitions included (model 12).
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_hash_when_payload
+  - name: slv_football_data__matches
+    description: Current FD match records (model 11).
+    data_tests:
+      - plumber_unique_key: {columns: [fd_scope_key, fd_record_key]}
+      - plumber_parent_tuple
+  - name: slv_football_data__team_stats
+    description: FD match x side x registered measure, header absent vs blank vs zero distinct (model 13).
+    data_tests:
+      - plumber_unique_key: {columns: [fd_scope_key, fd_record_key, side, measure]}
+      - plumber_parent_tuple
+  - name: slv_football_data__odds
+    description: Long odds per current match version and price header (model 14).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, source_header]}
+      - plumber_parent_tuple
+    columns:
+      - name: phase
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [pre_closing, closing]
+      - name: market
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['1x2', asian_handicap, over_under]
+  - name: slv_football_data__file_headers
+    description: FD CSV snapshots with their header as arrived and header classes (model 15).
+    columns:
+      - name: snapshot_id
+        data_tests: [not_null, unique]
+  - name: slv_football_data__match_checks
+    description: Football-Data internal consistency flags per current match (R-RESULT-11); values kept.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: ftr_check
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [ok, ftr_inconsistent, ftr_unrecognized, not_comparable]

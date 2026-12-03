@@ -1,0 +1,374 @@
+# Conformed football Silver models (API-Football + Football-Data + reference registers;
+# docs/contracts/silver-cleaning.md, conformed stage).
+#
+# What: descriptions and data tests of models/silver/football/*.sql: grain keys unique,
+#   enumerated states closed, and the invariants the policies require (no FD record in two
+#   established links, links evaluated on the same identity as the source model, shootout never
+#   goals, no outcome or ordinary performance from held or awarded/abandoned rows, settlement
+#   never derived, one current history row per link, every derived row has its lineage).
+# Why: R-MATCH-01..10, R-SCOPE-01/04/06, R-RESULT-01..09, R-LIN-04.
+# Component: dbt (tests run per tenant by `dbt build`, only when the models are enabled: the
+#   tenant enables api_football, football_data and reference).
+# Used by: dbt; dagster-dbt (tests become asset checks).
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_football__competition_scopes
+    description: FD scope -> API competition-season, from reviewed register rows only.
+    columns:
+      - name: fd_scope_key
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: mapping_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [mapped, no_mapping_row, retired, invalid_value, inconsistent_scope_key,
+                         season_mismatch, unreviewed, register_not_active, ambiguous_target,
+                         duplicate_rows]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "(mapping_state = 'mapped') <> (competition_id is not null)"
+  - name: slv_football__team_crosswalk
+    description: FD team name x FD scope -> API team (normalised exact, then reviewed alias), model 26.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: mapping_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [matched_exact, matched_alias, collision, conflict_exact_alias, unmatched,
+                         alias_target_not_in_scope, alias_retired, alias_not_usable, scope_not_mapped]
+    data_tests:
+      - plumber_unique_key: {columns: [fd_scope_key, fd_team_name]}
+      - plumber_none_where:
+          arguments:
+            condition: "(mapping_state in ('matched_exact', 'matched_alias')) <> (api_team_id is not null)"
+  - name: slv_football__fixture_link_history
+    description: Link x validity interval, evaluated at every relevant Bronze observation point (model 28, R-MATCH-10, ADR 0021).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: link_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [linked, api_only, fd_only, ambiguous, held_for_review, linked_to_api]
+    data_tests:
+      - plumber_unique_key: {columns: [link_id, valid_from]}
+      - plumber_unique_key_where:
+          arguments:
+            columns: [link_id]
+            condition: "is_current"
+      - plumber_none_where:
+          arguments:
+            condition: "valid_to is not null and valid_to <= valid_from"
+  - name: slv_football__fixture_links
+    description: Current links, one per API fixture and per unlinked FD record (model 27).
+    columns:
+      - name: link_id
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: link_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [linked, api_only, fd_only, ambiguous, held_for_review]
+    data_tests:
+      # an FD record is the established partner of at most one API fixture
+      - plumber_unique_key_where:
+          arguments:
+            columns: [fd_scope_key, fd_record_key]
+            condition: "link_kind = 'api_anchor' and established_at is not null"
+      # the link was evaluated on exactly the source model's identity attributes
+      - plumber_none_where:
+          arguments:
+            condition: "not api_attributes_consistent"
+      - plumber_none_where:
+          arguments:
+            condition: "link_state = 'linked' and (fd_record_key is null or established_at is null)"
+  - name: slv_football__fixtures
+    description: Conformed match, one per current API fixture, with round, status, discrepancy and link eligibility (model 29).
+    columns:
+      - name: fixture_id
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: round_category
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [regular, non_regular, unknown]
+      - name: performance_use_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [eligible_full_match, eligible_with_extra_time_context, excluded_scheduled,
+                         excluded_awarded, excluded_abandoned, excluded_unseen_status,
+                         excluded_discrepancy, held_source_api_identity_ambiguous,
+                         held_source_absent_from_current_list, held_source_teams_held_for_review,
+                         held_source_detail_older_than_list]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "status_class in ('awarded', 'abandoned') and performance_use_state like 'eligible%'"
+  - name: slv_football__played_scores
+    description: Played score per conformed fixture x period; API primary, FD comparison only (model 30).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: played_value_use
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [usable, not_applicable, held_definition, not_played_scheduled,
+                         not_ordinary_performance, unknown_status, unknown_value,
+                         held_source_conflict, held_cross_provider]
+    data_tests:
+      - plumber_unique_key: {columns: [fixture_id, score_period]}
+      # shootout penalties never enter goals (R-RESULT-05)
+      - plumber_none_where:
+          arguments:
+            condition: "score_period = 'shootout' and (counts_as_goals or unit = 'goals')"
+      - plumber_none_where:
+          arguments:
+            condition: "outcome is not null and played_value_use <> 'usable'"
+      - plumber_none_where:
+          arguments:
+            condition: "played_value_use = 'usable' and status_class not in ('completed_regulation', 'completed_after_extra_time', 'completed_after_shootout')"
+      # an oriented outcome is usable only with eligible performance and unrestricted home/away
+      - plumber_none_where:
+          arguments:
+            condition: "outcome_use_state = 'usable' and (performance_use_state not like 'eligible%' or home_away_use <> 'usable' or played_value_use <> 'usable')"
+      # FD values are never the played value (R-RESULT-12)
+      - plumber_none_where:
+          arguments:
+            condition: "played_value_use = 'usable' and api_value_state <> 'valid'"
+  - name: slv_football__official_results
+    description: Official-result evidence per fixture, verified / candidate / held; settlement never derived (model 31).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: evidence_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [verified, candidate_unverified, held_register_not_active, held_invalid_value,
+                         held_fixture_unknown, held_concept_unrecognized, held_unreviewed,
+                         held_conflicting_evidence]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "settlement_state <> 'unknown_no_settlement_source'"
+      - plumber_none_where:
+          arguments:
+            condition: "performance_use_state like 'eligible%' and status_class in ('awarded', 'abandoned')"
+  - name: slv_football__registry_fields
+    description: Private field registry rows parsed and validated as gates (binding, states, predicate); R-REG-01@2.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: field_gate_state
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [active, not_gated, held_register_removed_from_manifest, held_register_held_declaration_changed,
+                         held_register_held_schema_incompatible, held_register_held_check_unknown,
+                         held_register_no_manifest, held_duplicate_registry_id, held_invalid_value,
+                         held_ambiguous_binding, held_target_mismatch, held_predicate_missing,
+                         held_predicate_unsupported, held_predicate_malformed, held_predicate_inconsistent,
+                         held_allowed_states_missing, held_state_vocabulary_mismatch, held_usable_states_missing,
+                         held_usable_states_invalid]
+    data_tests:
+      # a usable state is never a diagnostic state and always an allowed (recorded) state
+      - plumber_none_where:
+          arguments:
+            condition: "field_gate_state = 'active' and exists (select 1 from unnest(usable_state_list) as s where s in ('absent_key', 'null', 'blank', 'invalid', 'cast_failed', 'percent_sign_missing') or not (s = any(allowed_state_list)))"
+  - name: slv_football__player_participation
+    description: Fixture x team x resolved provider player participation evidence (model 32).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: appearance_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [confirmed_appearance, bench_only_unconfirmed, row_only_unconfirmed, card_only,
+                         held_membership_conflict, no_evidence]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "player_ref is null or player_ref <= 0"
+      # card-only is never an appearance; a conflict never counts as a starter
+      - plumber_none_where:
+          arguments:
+            condition: "(appearance_state = 'card_only' and counts_as_starter) or (membership_conflict and counts_as_starter)"
+  - name: slv_football__player_roles
+    description: Nominal versus performed role per participation row (model 33).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: role_evidence_state
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [none, verified, held_invalid_evidence, held_team_mismatch, held_no_participation_row]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "performed_role = 'emergency_gk_verified' and role_evidence_state <> 'verified'"
+  - name: slv_football__player_team_seasons
+    description: Player x team x competition x season facts, transfer safe (model 34).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+  - name: slv_football__team_measurements
+    description: Team statistic observations with their registry gate (standard use of model 6).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "stat_use = 'usable' and stat_value_state not in ('zero', 'positive', 'negative')"
+  - name: slv_football__player_measurements
+    description: Cleaned player measurements per observation (saves_clean, passes inference, rating/conceded use).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: saves_clean_status
+        data_tests: [not_null]
+    data_tests:
+      # an inferred 0 needs a reliable observed team 0 and a keeper context; raw null kept
+      - plumber_none_where:
+          arguments:
+            condition: "saves_clean_status = 'inferred_zero' and (saves_clean <> 0 or saves_state <> 'null' or team_saves_value <> 0 or not keeper_context or team_saves_reliable is not true or saves_admission <> 'admitted' or not performance_eligible)"
+      # passes accuracy is a count, never a percent; the inferred percent needs a positive total
+      - plumber_none_where:
+          arguments:
+            condition: "passes_completion_pct_inferred is not null and (passes_total is null or passes_total <= 0)"
+      # a zero rating is never a usable standard rating
+      - plumber_none_where:
+          arguments:
+            condition: "rating = 0 and rating_standard_use = 'usable_provider_estimate'"
+      # observed source values are never overwritten
+      - plumber_none_where:
+          arguments:
+            condition: "saves_clean_status = 'observed' and saves_clean is distinct from saves"
+  - name: slv_football__event_observations
+    description: Classified event observations (period, class, team/actor roles), input of models 35-37.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: period_assignment
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PER-REG, PER-ET, PER-SO, period_unknown, period_inconsistent, period_ambiguous,
+                         shootout_marker_outside_pen]
+  - name: slv_football__event_feeds
+    description: Event feed usability per API fixture (FEED-USABLE, R-EVENT-14).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+  - name: slv_football__team_event_counts
+    description: Team recorded-event counts by counting rule and period scope (model 35).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "(value is not null) <> (value_status = 'recorded_count')"
+      - plumber_none_where:
+          arguments:
+            condition: "rule_status <> 'standard' and value is not null"
+  - name: slv_football__player_event_counts
+    description: Player recorded-event counts by counting rule and period scope (model 36).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "(value is not null) <> (value_status = 'recorded_count') or (rule_status <> 'standard' and value is not null)"
+  - name: slv_football__card_candidates
+    description: Card candidates per resolved actor (model 37); no dismissal sequence asserted.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+  - name: slv_football__team_rollup_comparisons
+    description: Provider team figure beside the identified-player rollup (model 38).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      # agreement or difference only with complete coverage
+      - plumber_none_where:
+          arguments:
+            condition: "comparison_outcome in ('agrees', 'differs') and (unresolved_count > 0 or missing_count > 0 or membership_conflict_count > 0)"
+  - name: slv_football__fd_value_uses
+    description: Football-Data team statistic and odds values with their registry gate.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "value_use = 'usable' and value_state not in ('zero', 'positive', 'negative')"
+  - name: slv_football__team_stat_comparisons
+    description: API vs Football-Data team statistics of linked fixtures, flags only (R-RESULT-10).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "comparison in ('agree', 'disagree') and (api_value is null or fd_value is null or link_state <> 'linked')"
+  - name: slv_football__registry_field_sets
+    description: Explicit membership of each registry field set (parent closure of measurement gates).
+    data_tests:
+      - plumber_unique_key: {columns: [set_key, member_row_key]}
+  - name: slv_football__fixture_use_context
+    description: Shared per-use gates of an API fixture (status, source holds, status disputes, orientation).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+      - name: performance_use_state
+        data_tests: [not_null]
+    data_tests:
+      # a raw completed label never makes a fixture eligible past a status dispute or source hold
+      - plumber_none_where:
+          arguments:
+            condition: "performance_eligible and (source_hold_reason is not null or 'status' = any(disputed_attributes) or 'status' = any(review_unknown_attributes))"
+  - name: slv_football__team_shot_cohorts
+    description: Player shot reconciliation cohort marker per fixture x team (R-SEM-06); not a definition.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      # a marker only from complete typed components (null is never read as 0)
+      - plumber_none_where:
+          arguments:
+            condition: "cohort_outcome in ('team_on_plus_off', 'team_total', 'both', 'neither') and (not components_complete or player_sum is null or not cohort_eligible)"
+  - name: slv_football__structural_pairs
+    description: Structural pair monitoring on observed regular membership per competition-season (R-SCOPE-05); flags only.
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "(structure_flags is not null) <> (evaluation_state = 'evaluated') or expected_pairs <> regular_member_count * (regular_member_count - 1)"
