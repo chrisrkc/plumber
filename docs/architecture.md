@@ -56,6 +56,8 @@ the current regulation-outcome Gold projection and source-gated public `football
 Cube derives availability from mounted source enablement and includes it in model/cache
 namespaces; private cubes and Gold-only grants remain. This is retrospective current data,
 not immutable forecast evidence. No new service, host port, environment variable or grant.
+The Cube image builds from the repository root to include the same committed platform
+defaults as pipelines; capability calculation merges source defaults under listed tenant sources.
 No tenant file or register is committed. The stack runs healthy with zero tenants (no assets, partitions or schedules;
 Cube refuses every token; the MCP server reports no tenant), and with a tenant but no
 metrics (Cube's catalogue is empty; the MCP server says no metrics are defined yet). The

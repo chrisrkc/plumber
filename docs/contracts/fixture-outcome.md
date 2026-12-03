@@ -40,6 +40,8 @@ may change rows. Immutable publication/retention remains a separate Phase 3 slic
 
 Cube's private cube reads Gold only. Its public view is visible only when the authenticated
 tenant's mounted config enables API-Football, Football-Data and reference. Cube derives this
+after merging the image's committed platform source defaults under each listed source;
+defaults alone never add sources. It derives the
 capability itself and overwrites any token claim. Disabled/malformed configs fail closed;
 capability changes select a different compiled model/cache namespace. The Python loader
 remains the full config validator. No client-supplied tenant argument or new DB grant exists.

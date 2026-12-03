@@ -249,7 +249,8 @@ services:
   cube:
     image: plumber-cube:dev
     build:
-      context: ./semantic
+      context: .
+      dockerfile: semantic/Dockerfile
     restart: unless-stopped
     environment:
       # Warehouse connection as cube_reader: CONNECT on `warehouse` (01-init.sql) plus USAGE

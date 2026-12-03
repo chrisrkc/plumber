@@ -8,6 +8,12 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plumber-capability-'));
 process.env.PLUMBER_TENANTS_DIR = root;
 process.env.CUBEJS_API_SECRET = 'synthetic-capability-secret';
 const config = require('/cube/conf/cube.js');
+let platformDefaults = 'source_defaults: {}';
+const actualRead = fs.readFileSync;
+fs.readFileSync = function(file, ...args) {
+  if (file === '/cube/conf/platform-defaults.yaml') return platformDefaults;
+  return actualRead.call(this, file, ...args);
+};
 let checks = 0;
 function check(name, fn) { fn(); checks++; console.log(`PASS ${name}`); }
 function put(contents, tenant = 'case_tenant') {
@@ -43,6 +49,26 @@ for (const source of ['api_football', 'football_data', 'reference']) {
     assert.equal(authenticate().footballAnalytics, false);
   });
 }
+check('inherited disabled source is not advertised', () => {
+  put(enabled); platformDefaults = 'source_defaults: {reference: {enabled: false}}';
+  assert.equal(authenticate().footballAnalytics, false);
+});
+check('explicit tenant enablement overrides the default', () => {
+  put(enabled.replace('reference: {}', 'reference: {enabled: true}'));
+  assert.equal(authenticate().footballAnalytics, true);
+});
+check('null source block uses inherited defaults', () => {
+  put(enabled.replace('reference: {}', 'reference: null'));
+  assert.equal(authenticate().footballAnalytics, false);
+  platformDefaults = 'source_defaults: {}';
+  assert.equal(authenticate().footballAnalytics, true);
+});
+check('defaults cannot add an unlisted source', () => {
+  platformDefaults = 'source_defaults: {reference: {enabled: true}}';
+  put(enabled.replace('  reference: {}\n', ''));
+  assert.equal(authenticate().footballAnalytics, false);
+  platformDefaults = 'source_defaults: {}';
+});
 check('mismatched content id fails closed', () => {
   put(enabled.replace('id: case_tenant', 'id: another_tenant'));
   assert.equal(authenticate().footballAnalytics, false);

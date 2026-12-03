@@ -25,6 +25,9 @@ FROM cubejs/cube:v1.6.78
 # /cube/conf is where the Cube image looks for its config file (cube.js) and, by default,
 # the data model folder (model/). The `node tools/...` commands in the justfile are run
 # relative to this folder, which is why tools/ is copied next to them.
-COPY cube.js /cube/conf/cube.js
-COPY model /cube/conf/model
-COPY tools /cube/conf/tools
+COPY semantic/cube.js /cube/conf/cube.js
+COPY semantic/model /cube/conf/model
+COPY semantic/tools /cube/conf/tools
+# Same immutable platform defaults used by pipelines; required-source enablement merges
+# under each tenant's explicit source block, matching the canonical Python loader.
+COPY config/defaults.yaml /cube/conf/platform-defaults.yaml

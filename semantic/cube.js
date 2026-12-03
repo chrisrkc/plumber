@@ -92,11 +92,19 @@ function footballSourcesEnabled(tenant) {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) return false;
     const config = YAML.parse(fs.readFileSync(file, 'utf8'), { maxAliasCount: 20, logLevel: 'silent' });
+    const defaults = YAML.parse(fs.readFileSync(path.join(__dirname, 'platform-defaults.yaml'), 'utf8'), { maxAliasCount: 20, logLevel: 'silent' }) || {};
+    if (typeof defaults !== 'object' || Array.isArray(defaults)) return false;
+    const sourceDefaults = defaults.source_defaults === undefined ? {} : defaults.source_defaults;
+    if (!sourceDefaults || typeof sourceDefaults !== 'object' || Array.isArray(sourceDefaults)) return false;
     if (!config || config.id !== tenant || !config.sources || Array.isArray(config.sources)) return false;
     return ['api_football', 'football_data', 'reference'].every((name) => {
-      const source = config.sources[name];
-      return source && typeof source === 'object' && !Array.isArray(source)
-        && (source.enabled === undefined || source.enabled === true);
+      if (!Object.hasOwn(config.sources, name)) return false;
+      const source = config.sources[name] === null ? {} : config.sources[name];
+      const inherited = sourceDefaults[name] === undefined ? {} : sourceDefaults[name];
+      if (!source || typeof source !== 'object' || Array.isArray(source)
+        || !inherited || typeof inherited !== 'object' || Array.isArray(inherited)) return false;
+      const enabled = source.enabled === undefined ? inherited.enabled : source.enabled;
+      return enabled === undefined || enabled === true;
     });
   } catch (_) {
     return false;

@@ -19,10 +19,14 @@ Cube previously read only tenant filenames. Phase 3 must retain a valid empty ca
 
 ## Decision
 
-Cube reads only the tenant id and required-source enablement for capability calculation,
+Cube reads the tenant id and required-source enablement for capability calculation,
 using the YAML parser already shipped in the pinned Cube image. Python remains the canonical
 validator. Parse failures, absent sources, disabled sources and invalid field types hide
 football analytics. No file values enter errors. Token capability claims are overwritten.
+The Cube build context is the repository root so the image can bake in the same committed
+`config/defaults.yaml` as pipelines. Source defaults merge under listed tenant sources;
+they never add a source. Null tenant source blocks mean empty settings, as in Python.
+Changing committed defaults requires rebuilding both images under the normal `just up` flow.
 Private cubes retain `public: false`; public views check the derived compile context flag.
 Compiled model and orchestrator namespaces include tenant and capability state, so disabling
 a source cannot select a previously enabled model/cache. No new environment variable or grant.
