@@ -1006,7 +1006,8 @@ def main() -> int:
             checks_round3(c, conn, silver, before)
         leak = one(conn, "select count(*) from information_schema.tables where table_schema like %s",
                    PREFIX + "\\_%\\_gold")
-        c.check("no case tenant has Gold tables (no production Gold)", leak == (0,), leak)
+        c.check("only the full three-source case has the declared Gold outcome projection",
+                leak == (1,) and tables(conn, f"{full.id}_gold") == {"fct_fixture_outcome"}, leak)
     conn.close()
     print(f"\nsilver cases: {c.passed} passed, {len(c.failed)} failed")
     for name in c.failed:

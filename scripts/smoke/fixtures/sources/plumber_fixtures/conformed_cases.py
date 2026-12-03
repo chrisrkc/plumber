@@ -1212,6 +1212,7 @@ def partial_tenants(c: Checks, conn, root: Path) -> None:
         conformed = {"slv_football__fixture_links", "slv_football__fixture_link_history", "slv_football__team_crosswalk",
                      "slv_lineage__football_contributors"}
         c.check(f"{name}: none of the three-source conformed models exists", not (conformed & got), sorted(conformed & got))
+        c.check(f"{name}: three-source Gold is absent", not tables(conn, f"{tenant.id}_gold"))
 
 
 def main() -> int:
@@ -1233,6 +1234,12 @@ def main() -> int:
             c.check(f"full R{session}: dbt build (models and tests) succeeds", code == 0, out[-3000:])
             if code == 0:
                 checks(c, conn, s)
+                g = f"{full.id}_gold.fct_fixture_outcome"
+                counts = one(conn, f"select count(*), count(distinct fixture_key) from {g}")
+                expected = one(conn, f"select count(*) from {s}.slv_football__fixtures")
+                c.check(f"Gold R{session}: exactly one outcome candidate per fixture", counts == (expected[0], expected[0]), counts)
+                bad = one(conn, f"select count(*) from {g} where not is_eligible and (total_goals is not null or outcome is not null)")
+                c.check(f"Gold R{session}: held and excluded rows cannot become outcomes", bad == (0,), bad)
         before = snapshot_outputs(conn, s)
         code, out = dbt(full, work, ["build"])
         c.check("replay: a rebuild of unchanged Bronze succeeds and reproduces history, links and contributors exactly",
@@ -1241,7 +1248,12 @@ def main() -> int:
         dagster_case(c, conn, root)
         evidence_case(c, conn, root)
         leak = one(conn, "select count(*) from information_schema.tables where table_schema like %s", PREFIX + "\\_%\\_gold")
-        c.check("no case tenant has Gold tables", leak == (0,), leak)
+        wrong_gold = one(conn, "select count(*) from information_schema.tables where table_schema like %s and table_name <> 'fct_fixture_outcome'", PREFIX + "\\_%\\_gold")
+        c.check("three-source tenants have only the declared Gold outcome projection", leak[0] > 0 and wrong_gold == (0,), (leak, wrong_gold))
+        from plumber_fixtures.gold_cases import run as gold_cases
+        conn.autocommit = False
+        count = gold_cases(conn, Path(os.environ.get("DBT_PROJECT_DIR", "/opt/plumber/transform")) / "macros" / "plumber_gold.sql")
+        c.check("Gold synthetic boundary cases pass on Postgres", count == 32, count)
     conn.close()
     print(f"\nconformed cases: {c.passed} passed, {len(c.failed)} failed")
     for name in c.failed:

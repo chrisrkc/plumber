@@ -21,7 +21,7 @@
 //   (scripts/smoke/smoke_test.py, which also checks that bad tokens get 403).
 // Uses: env vars CUBEJS_API_SECRET (compose.yaml sets it from CUBE_API_SECRET in .env) and
 //   PLUMBER_TENANTS_DIR (compose.yaml mounts the tenants folder read-only at /cube/tenants);
-//   the tenant YAML files there (only their file names are read); the data model in
+//   the tenant YAML files there (names for identity, required-source enablement for capability); the data model in
 //   model/cubes/*.yml, which reads `securityContext.tenant` to pick `<tenant>_gold`; the
 //   node modules jsonwebtoken and @cubejs-backend/api-gateway that ship in the Cube image.
 //
@@ -33,6 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const jwt = require('jsonwebtoken');
+const YAML = require('yaml');
 // Cube's own error type: throwing it from a hook makes the API answer with that HTTP status
 // (403 here) instead of a generic 500.
 const { CubejsHandlerError } = require('@cubejs-backend/api-gateway');
@@ -83,6 +84,45 @@ function tenantOf(securityContext) {
   return tenant;
 }
 
+// Only this capability is read here; Python remains the canonical config validator.
+// Invalid/missing/disabled source settings fail closed. Never echo file contents.
+function footballSourcesEnabled(tenant) {
+  try {
+    const file = path.join(TENANTS_DIR, `${tenant}.yaml`);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) return false;
+    const config = YAML.parse(fs.readFileSync(file, 'utf8'), { maxAliasCount: 20, logLevel: 'silent' });
+    const defaults = YAML.parse(fs.readFileSync(path.join(__dirname, 'platform-defaults.yaml'), 'utf8'), { maxAliasCount: 20, logLevel: 'silent' }) || {};
+    if (typeof defaults !== 'object' || Array.isArray(defaults)) return false;
+    const sourceDefaults = defaults.source_defaults === undefined ? {} : defaults.source_defaults;
+    if (!sourceDefaults || typeof sourceDefaults !== 'object' || Array.isArray(sourceDefaults)) return false;
+    if (!config || config.id !== tenant || !config.sources || Array.isArray(config.sources)) return false;
+    return ['api_football', 'football_data', 'reference'].every((name) => {
+      if (!Object.hasOwn(config.sources, name)) return false;
+      const source = config.sources[name] === null ? {} : config.sources[name];
+      const inherited = sourceDefaults[name] === undefined ? {} : sourceDefaults[name];
+      if (!source || typeof source !== 'object' || Array.isArray(source)
+        || !inherited || typeof inherited !== 'object' || Array.isArray(inherited)) return false;
+      const enabled = source.enabled === undefined ? inherited.enabled : source.enabled;
+      return enabled === undefined || enabled === true;
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+function capabilityContext(securityContext) {
+  const tenant = tenantOf(securityContext);
+  return { ...securityContext, tenant, footballAnalytics: footballSourcesEnabled(tenant) };
+}
+
+function applicationId(securityContext) {
+  const tenant = tenantOf(securityContext);
+  // Use the same authenticated snapshot as COMPILE_CONTEXT. Re-reading configuration
+  // here could pair an enabled compiled view with a disabled cache namespace.
+  return `plumber_${tenant}_football_${securityContext.footballAnalytics === true ? '1' : '0'}`;
+}
+
 module.exports = {
   // Runs for every REST API request. `auth` is the Authorization header value; the clients
   // in this repo send the bare JWT. Replacing Cube's default check lets us insist on HS256
@@ -105,26 +145,29 @@ module.exports = {
     tenantOf(payload);
     // The whole payload becomes the security context. The data model reads
     // COMPILE_CONTEXT.securityContext.tenant from it (model/cubes/*.yml).
-    req.securityContext = payload;
+    req.securityContext = capabilityContext(payload);
   },
 
   // Separate compiled data model per tenant (sql_table depends on the tenant).
   // Without this, Cube could reuse one tenant's compiled model (and so its schema name) for
   // another tenant's request.
-  contextToAppId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
+  contextToAppId: ({ securityContext }) => applicationId(securityContext),
   // Separate query queue and cache per tenant.
   // So a cached result for one tenant is never served to another. The cache and queue
   // live in memory (CUBEJS_CACHE_AND_QUEUE_DRIVER=memory in compose.yaml; no Cube Store).
-  contextToOrchestratorId: ({ securityContext }) => `plumber_${tenantOf(securityContext)}`,
+  contextToOrchestratorId: ({ securityContext }) => applicationId(securityContext),
   // Belt and braces: every query re-checks the tenant.
   // The query is returned unchanged: tenant filtering is done by the schema in sql_table,
   // not by adding filters here.
   queryRewrite: (query, { securityContext }) => {
-    tenantOf(securityContext);
+    const tenant = tenantOf(securityContext);
+    if (securityContext.footballAnalytics === true && !footballSourcesEnabled(tenant)) {
+      throw forbidden('Source capability changed; retry with a fresh request');
+    }
     return query;
   },
   // Contexts for background refreshes (none run: there are no pre-aggregations).
   // One security context per known tenant (none with no tenant files), so a future refresh
   // worker would compile and refresh each tenant's model separately.
-  scheduledRefreshContexts: () => knownTenants().map((tenant) => ({ securityContext: { tenant } })),
+  scheduledRefreshContexts: () => knownTenants().map((tenant) => ({ securityContext: capabilityContext({ tenant }) })),
 };

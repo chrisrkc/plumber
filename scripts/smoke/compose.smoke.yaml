@@ -138,10 +138,12 @@ services:
   cube-baseline:
     image: plumber-cube:smoke
     build:
-      context: ./semantic
+      context: .
+      dockerfile: semantic/Dockerfile
     environment: *cube-env
     volumes:
       - ./scripts/smoke/fixtures/tenants:/cube/tenants:ro
+      - ./scripts/smoke/fixtures/semantic_cases.js:/tmp/semantic_cases.js:ro
     depends_on:
       postgres:
         condition: service_healthy

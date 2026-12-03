@@ -1,9 +1,11 @@
 # Football analytics contract (Phase 3 design)
 
-Status: **proposed, not implemented**. This records the agreed product behaviour and the
+Status: **implementation in progress**. The first current descriptive projection and metrics
+are specified in [fixture outcomes](fixture-outcome.md); predictive releases and durable
+assessment publication remain unimplemented. This records the agreed product behaviour and the
 proposed interfaces for Gold, the semantic layer and predictive assessment. Phase 2 private-data
-acceptance remains a prerequisite for relying on Silver. No production Gold model, metric,
-application service or predictive model is activated by this document.
+acceptance remains a prerequisite for relying on Silver. This document itself activates no
+application service or predictive model; each implementation slice has separate acceptance gates.
 
 Decisions: [ADR 0025](../adr/0025-gold-analytics-and-evidence.md),
 [ADR 0026](../adr/0026-predictive-model-lifecycle.md),

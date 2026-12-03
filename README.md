@@ -3,11 +3,11 @@
 An open-source, containerised data platform: integrations, models and a semantic layer,
 served to AI clients over MCP.
 
-> **Status:** v0.1 Phase 2, the standard cleaned Silver baseline. The plumbing works end to end (provider →
+> **Status:** v0.1 Phase 3 development, the first descriptive Gold foundation. The plumbing works end to end (provider →
 > private cache → dlt Bronze → dbt Silver/Gold → Cube → MCP, orchestrated by Dagster, per
 > tenant). Football-Data, API-Football and local reference inputs feed source-conformed and
 > conformed Silver models, participation, measurements, events and persisted audits. The standard
-> Silver baseline is validated with synthetic fixtures and private cache-only replay. No Gold model or metric ships yet. A fresh stack
+> Silver baseline is validated with synthetic fixtures and private cache-only replay. The first Gold projection exposes retrospective regulation outcomes and coverage for three-source tenants; see [its contract](docs/contracts/fixture-outcome.md). Predictions and immutable assessment publication remain pending. A fresh stack
 > runs with no tenants and an empty metric catalogue. The whole chain is
 > proven on synthetic data and a fake provider in an isolated test stack (`just smoke`).
 > Design: [docs/architecture.md](docs/architecture.md), and an illustrated guide with

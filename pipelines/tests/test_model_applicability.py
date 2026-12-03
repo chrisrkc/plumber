@@ -131,10 +131,10 @@ def test_every_model_declares_exactly_the_sources_it_reads(project):
         assert required == transitive_sources(manifest, uid), uid
 
 
-def test_production_ships_silver_only_and_reads_only_registered_sources():
+def test_production_ships_source_qualified_silver_and_gold():
     manifest = static_manifest(PRODUCTION_TRANSFORM_DIR)
     models = [n for n in manifest["nodes"].values() if n["resource_type"] == "model"]
-    assert {n["fqn"][1] for n in models} == {"silver"}  # no production Gold (Phase 3)
+    assert {n["fqn"][1] for n in models} == {"silver", "gold"}
     assert set().union(*model_requirements(manifest).values()) == PRODUCTION_SOURCES
 
 
@@ -183,7 +183,8 @@ CONFORMED = {"slv_football__competition_scopes", "slv_football__team_crosswalk",
              "slv_football__fixture_link_history", "slv_football__fixture_links",
              "slv_football__fixtures", "slv_football__played_scores",
              "slv_football__official_results", "slv_lineage__football_contributors",
-             "slv_football__team_stat_comparisons", "slv_football__structural_pairs"} | audit_models("api_fd_ref")
+             "slv_football__team_stat_comparisons", "slv_football__structural_pairs",
+             "fct_fixture_outcome"} | audit_models("api_fd_ref")
 
 
 @pytest.mark.parametrize("sources", [["api_football", "football_data"], ["api_football", "reference"],

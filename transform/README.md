@@ -39,7 +39,7 @@ private field-registry gates (reference only); plus structural pair monitoring a
 cohorts. `models/silver/lineage/` holds their normalised contributors and parent relations (one
 model per source set), `models/silver/research/` the research variant tables (inactive) and
 `models/silver/audit/` the persisted audit tables (`slv_audit__<set>__*`: two views and the six
-tables of catalogue models 42-47 per required-source set; docs/contracts/audit.md, ADR 0022). Each exists only for tenants that enable its sources. Gold comes with the Phase 3 methodology. The test
+tables of catalogue models 42-47 per required-source set; docs/contracts/audit.md, ADR 0022). Each exists only for tenants that enable its sources. Phase 3 adds `models/gold/football/fct_fixture_outcome.sql`, a current retrospective regulation-outcome candidate per fixture, with explicit exclusions and key tests (contract `docs/contracts/fixture-outcome.md`). The test
 images overlay synthetic models from `scripts/smoke/fixtures/transform/` onto a copy of this
 project to exercise the macros and layer config; they are never added here.
 
