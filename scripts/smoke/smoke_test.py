@@ -254,7 +254,12 @@ def run_pipeline(http: httpx.Client, tenant_ids: list[str],
         for tenant, run_id in run_ids.items():
             r = http.post(f"{DAGSTER_URL}/graphql",
                           json={"query": STATUS, "variables": {"runId": run_id}})
-            statuses[tenant] = r.json()["data"]["pipelineRunOrError"].get("status", "ERROR")
+            r.raise_for_status()
+            data = r.json().get("data")
+            result = data.get("pipelineRunOrError") if isinstance(data, dict) else None
+            if not isinstance(result, dict) or "status" not in result:
+                raise RuntimeError("Dagster returned no run status; inspect the smoke Dagster/Postgres logs")
+            statuses[tenant] = result["status"]
     return statuses
 
 
