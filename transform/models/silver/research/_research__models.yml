@@ -1,0 +1,25 @@
+# Research variant tables (docs/contracts/silver-cleaning.md, R-SEM-13, R-EVENT-04).
+#
+# What: tests of models/silver/research/*.sql: every research variant is inactive (no value,
+#   never applied) until an explicit activation decision; the empirical null->0 table is empty.
+# Why: empirical variants and duplicate elimination are research options, never the standard
+#   baseline.
+# Component: dbt (tests run per tenant when api_football and reference are enabled).
+# Used by: dbt; dagster-dbt.
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_research__event_count_variants
+    description: Research-only counting rules (exact duplicate elimination), inactive, no values (model 40).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "activation_status <> 'inactive_held' or value is not null or applied"
+  - name: slv_research__null_zero_variants
+    description: Empirical null->0 variants (model 39); none activated, so no rows.
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "true"

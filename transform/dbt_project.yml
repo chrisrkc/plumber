@@ -5,23 +5,28 @@
 #   tenant and no copies (docs/adr/0012-medallion-schemas.md, which supersedes the
 #   staging/intermediate/marts layers of docs/adr/0007-modelling-dbt.md; tenancy in
 #   docs/adr/0005-multi-tenancy.md).
-#   Phase 0 ships no models: Silver and Gold are built from Phase 2 and 3 on. A build with no
-#   models is a no-op (it still runs the on-run-end grant hook, which then grants nothing).
+#   Phase 2 ships source-conformed Silver models (docs/contracts/silver-cleaning.md); Gold
+#   comes with Phase 3. A model runs only for tenants that enable every source it declares
+#   (docs/adr/0020-model-applicability.md); a build with no applicable model is a no-op (it
+#   still runs the on-run-end grant hook, which then grants nothing).
 # Component: dbt, inside the plumber-pipelines image, where this folder is copied to
 #   /opt/plumber/transform (pipelines/Dockerfile sets DBT_PROJECT_DIR and DBT_PROFILES_DIR there).
-#   - At image build: `dbt parse` with a placeholder tenant (manifest_build) writes
-#     target/manifest.json, which Dagster reads when it loads the code location.
+#   - At image build: `dbt parse` with a placeholder tenant (manifest_build) and
+#     plumber_sources '*' (every model enabled) writes target/manifest.json, which Dagster
+#     reads when it loads the code location.
 #   - In the dagster-code container: the dbt_models asset (pipelines/src/plumber/definitions.py,
 #     present only when the project has models) runs `dbt build --vars {"tenant": "<partition>"}`
-#     for each tenant partition, after the ingest assets have loaded <tenant>_bronze.
+#     with the tenant's enabled sources as plumber_sources, for each tenant partition, after
+#     the ingest assets have loaded <tenant>_bronze.
 #   - In the one-off `pipelines` container: `just dbt <tenant>` runs the same command by hand.
 #   Output lands in the Postgres `warehouse` database as the `plumber` role.
 #   The smoke test image overlays synthetic fixture models from scripts/smoke/fixtures/transform/
 #   onto a copy of this project (never into this folder).
 # Used by: dbt itself; dagster_dbt.DbtProject in definitions.py; docs/architecture.html.
-# Uses: profile `plumber` (profiles.yml); macros grant_gold_usage (on-run-end hook) and,
-#   implicitly, generate_schema_name (overrides dbt's built-in, so every +schema below becomes
-#   <tenant>_<layer>); the dbt var `tenant`, supplied on every run, never stored here.
+# Uses: profile `plumber` (profiles.yml); macros grant_gold_usage (on-run-end hook),
+#   plumber_model (applicability) and, implicitly, generate_schema_name (overrides dbt's
+#   built-in, so every +schema below becomes <tenant>_<layer>); the dbt vars `tenant` and
+#   `plumber_sources`, supplied on every run, never stored here.
 #
 # Plumber dbt project. Runs once per tenant:
 #   dbt build --vars '{tenant: <id>}'     (or: just dbt <id>)

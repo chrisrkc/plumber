@@ -1,0 +1,93 @@
+# Source-conformed Silver models of API-Football (docs/contracts/silver-cleaning.md).
+#
+# What: descriptions and data tests of models/silver/api_football/*.sql: every grain key is
+#   unique (version-scoped observation keys; nothing deduplicated), class S rows carry their
+#   parent tuple, version history keeps a payload hash exactly when a payload exists.
+# Why: R-ID-01, R-EVENT-01, R-LIN-01..03.
+# Component: dbt (tests run per tenant by `dbt build`, only when the model is enabled).
+# Used by: dbt; dagster-dbt (tests become asset checks).
+# Uses: macros/plumber_tests.sql.
+models:
+  - name: slv_api_football__record_checks
+    description: Per API-Football source record, last/first successful check and current version (R-LIN-03).
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key, source_record_key]}
+  - name: slv_api_football__scope_checks
+    description: Per API-Football record_type|scope_key, last complete check and failures since (R-LIN-03).
+    data_tests:
+      - plumber_unique_key: {columns: [source_record_type, source_scope_key]}
+  - name: slv_api_football__leagues
+    description: Competition x season entries of current league records (model 1).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, season_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__teams
+    description: Teams of current team lists per competition-season (model 2).
+    data_tests:
+      - plumber_unique_key: {columns: [source_scope_key, source_record_key]}
+      - plumber_parent_tuple
+  - name: slv_api_football__fixtures
+    description: Merged fixture attributes from list and detail records with per-attribute precedence (model 3, R-SRC-01 v2).
+    columns:
+      - name: fixture_id
+        data_tests: [not_null, unique]
+      - name: input_set_hash
+        data_tests: [not_null]
+      - name: status_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [completed_regulation, completed_after_extra_time, completed_after_shootout,
+                         scheduled, awarded, abandoned, unseen_code, unknown_missing]
+  - name: slv_api_football__fixture_versions
+    description: Every version of fixture list and detail records, absent transitions included (model 4).
+    columns:
+      - name: version_id
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_hash_when_payload
+  - name: slv_api_football__fixture_scores
+    description: Fixture x score period, periods kept distinct; shootout never goals (model 5, R-RESULT-04/05).
+    data_tests:
+      - plumber_unique_key: {columns: [fixture_id, score_period]}
+      - plumber_parent_tuple
+    columns:
+      - name: score_period
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [halftime, regulation, after_extra_time_cumulative, extratime_raw, shootout]
+  - name: slv_api_football__team_stats
+    description: Team statistic observations of current details (model 6).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, team_block_ordinal, stat_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__lineups
+    description: Lineup team blocks of current details (model 7).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, lineup_team_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__lineup_slots
+    description: Lineup slots (start_xi / bench) of current details (model 8).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, lineup_team_ordinal, section, slot_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__events
+    description: Event observations of current details, version-scoped ordinal key (model 9).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, event_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__player_observations
+    description: Player observations of current details, never merged into persons (model 10).
+    data_tests:
+      - plumber_unique_key: {columns: [version_id, team_block_ordinal, player_ordinal]}
+      - plumber_parent_tuple
+  - name: slv_api_football__event_version_matches
+    description: Flagged cross-version event heuristic links of current events of changed details (R-EVENT-13).
+    columns:
+      - name: row_key
+        data_tests: [not_null, unique]
+    data_tests:
+      - plumber_none_where:
+          arguments:
+            condition: "heuristic_flag <> 'heuristic_link_flagged' or (match_state = 'matched_by_fingerprint_heuristic') <> (prior_event_ordinal is not null)"

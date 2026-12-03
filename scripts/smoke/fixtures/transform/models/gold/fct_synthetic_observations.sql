@@ -1,3 +1,4 @@
+{{ plumber_model(requires_sources=['synthetic']) }}
 -- Fixture only: synthetic observations with their item's category, read by the fixture Cube
 -- model (scripts/smoke/fixtures/semantic/model/). Built in <tenant>_gold; cube_reader gets
 -- SELECT through the production gold +grants config.

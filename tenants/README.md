@@ -24,9 +24,13 @@ sources: {}                 # registered source name -> settings; empty = load n
   by key; a list or scalar here replaces the default. `source_defaults.<source>` in the
   defaults file is merged under `sources.<source>` only if the tenant lists that source.
 - **Sources:** each key must be a registered source module (`just tenants` lists them:
-  `football_data`, `api_football`). Its settings are validated by that module (see
+  `football_data`, `api_football`, `reference`). Its settings are validated by that module (see
   `docs/contracts/<source>.md`); `enabled: false` keeps them without loading. Provider limits
   set by a module (pacing, sessions per week) can be tightened here, never loosened.
+- **Reference registers:** `reference: {}` reads the tenant's private registers from
+  `<REFERENCE_DIR>/<id>/manifest.yaml` and the CSV files it declares (see
+  `reference/README.md` and `docs/contracts/reference.md`); the registers themselves never go
+  in this file or the repo. A tenant without the source needs no folder.
 - **Secrets never go in these files.** A setting that needs one takes the name of an
   environment variable (e.g. `api_key_env: PROVIDER_API_KEY`), set in `.env`.
 - Unknown keys are rejected, and error messages never repeat a value. Validate with

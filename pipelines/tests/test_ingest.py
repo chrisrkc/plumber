@@ -88,3 +88,55 @@ def test_undeclared_tables_are_refused(tmp_path, duckdb_destination):
                      PlatformDefaults(), registry)
     with pytest.raises(SourceContractError, match="differ from the declared tables"):
         ingest_source(t, bad, t.sources["sneaky"], duckdb_destination, str(tmp_path / "p"))
+
+
+def test_the_load_into_a_tenant_dataset_runs_inside_its_dataset_lock(tmp_path, duckdb_destination,
+                                                                       synthetic_registry, monkeypatch):
+    """Loads of one tenant's sources share its Bronze dataset; dlt's first-load DDL there is
+    serialised by plumber.ingest.dataset_load_lock (a Postgres advisory lock keyed by the
+    dataset; the race itself is reproduced on Postgres by the smoke stack's cold case). Here:
+    the dlt run happens inside the lock, keyed by exactly the tenant's dataset, and the lock is
+    released when the load ends, also when it fails."""
+    import contextlib
+
+    import plumber.ingest as ingest
+
+    events = []
+
+    @contextlib.contextmanager
+    def recording(destination, dataset):
+        events.append(("enter", dataset))
+        try:
+            yield
+        finally:
+            events.append(("exit", dataset))
+
+    real_run = dlt.Pipeline.run
+
+    def run(self, *args, **kwargs):
+        events.append(("run", self.dataset_name))
+        return real_run(self, *args, **kwargs)
+
+    monkeypatch.setattr(ingest, "dataset_load_lock", recording)
+    monkeypatch.setattr(dlt.Pipeline, "run", run)
+    t = tenant("lock_tenant", synthetic_registry)
+    ingest_tenant(t, duckdb_destination, str(tmp_path / "p"), synthetic_registry)
+    assert events == [("enter", "lock_tenant_bronze"), ("run", "lock_tenant_bronze"), ("exit", "lock_tenant_bronze")]
+
+    events.clear()
+
+    def failing(self, *args, **kwargs):
+        events.append(("run", self.dataset_name))
+        raise RuntimeError("load failed")
+
+    monkeypatch.setattr(dlt.Pipeline, "run", failing)
+    with pytest.raises(RuntimeError):
+        ingest_tenant(t, duckdb_destination, str(tmp_path / "p"), synthetic_registry)
+    assert events[-1] == ("exit", "lock_tenant_bronze")
+
+
+def test_the_dataset_lock_is_a_no_op_for_non_postgres_destinations(duckdb_destination):
+    from plumber.ingest import dataset_load_lock
+
+    with dataset_load_lock(duckdb_destination, "any_bronze"):
+        pass  # no connection is opened for a single-process destination

@@ -10,8 +10,10 @@ What: the types a source module uses to describe itself to the platform:
     - SourceSpec: the whole declaration: name, description, config model, tables and the
       `build` function that returns the dlt source.
     - Acquisition / AcquisitionPolicy: an optional step that downloads provider responses
-      into a private cache, separate from `build`, which then replays the cache
-      (docs/adr/0016-source-acquisition-cache-and-replay.md).
+      (kind `provider`) or reads the tenant's private local files (kind `local`) into a
+      private cache, separate from `build`, which then replays the cache
+      (docs/adr/0016-source-acquisition-cache-and-replay.md,
+      docs/adr/0019-local-reference-acquisition.md).
 Why: a new source is a module plus tenant config, with no edits to the CLI, the ingest code or
     the Dagster asset code (docs/adr/0014-source-contract.md).
     Names are validated here, independently of tenant ids, because they become Postgres
@@ -131,17 +133,33 @@ class AcquisitionPolicy:
     timeout_seconds: float = 60.0
 
 
+# Acquisition kinds (docs/adr/0019-local-reference-acquisition.md). A `provider` acquisition
+# talks to a provider over HTTP, only through AcquireContext.fetch; a `local` one reads
+# private files from the run tenant's own folder under the reference root, only through
+# AcquireContext.read_local, and may not use the network at all. Neither can use the other's
+# method.
+ACQUISITION_KINDS = ("provider", "local")
+
+
 @dataclass(frozen=True)
 class Acquisition:
-    """The optional acquisition step of a source: download provider responses into the
-    private cache. `run(config, ctx)` plans and fetches through ctx (plumber.sources.acquire
-    .AcquireContext); `policy(config)` gives its limits; `parse(meta, body)` validates a
-    response and splits it into records (plumber.sources.cached.Parsed), both when it is
-    fetched and when the cache is replayed. Replay (`build`) never calls `run`."""
+    """The optional acquisition step of a source: download provider responses (or read the
+    tenant's private local files) into the private cache. `run(config, ctx)` plans and
+    fetches through ctx (plumber.sources.acquire.AcquireContext); `policy(config)` gives its
+    limits; `parse(meta, body)` validates a response and splits it into records
+    (plumber.sources.cached.Parsed), both when it is fetched and when the cache is replayed.
+    Replay (`build`) never calls `run`. `kind` is `provider` (HTTP through ctx.fetch, the
+    default) or `local` (files through ctx.read_local, no network)."""
 
     run: Callable[[Any, Any], None] = field(repr=False)
     policy: Callable[[Any], AcquisitionPolicy] = field(repr=False)
     parse: Callable[[Any, bytes], Any] = field(repr=False)
+    kind: str = "provider"
+
+    def __post_init__(self) -> None:
+        if self.kind not in ACQUISITION_KINDS:
+            raise SourceContractError(
+                f"acquisition kind {self.kind!r} must be one of {', '.join(ACQUISITION_KINDS)}")
 
 
 @dataclass(frozen=True)

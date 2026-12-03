@@ -7,13 +7,18 @@ tests its dbt models (Silver, Gold). Adding a tenant file needs a code location 
 What: build_definitions() turns tenants, registered sources and a dbt project into a Dagster
     `Definitions`: a static tenant partition set, one ingest multi-asset per source that at
     least one tenant enables (one asset per Bronze table), the dbt assets (every model in
-    transform/, dbt tests as asset checks), the `pipeline` job and one
+    transform/ that applies to at least one tenant, i.e. all the sources it declares are
+    enabled for that tenant, ADR 0020; one dbt multi-asset per required-source set, so
+    Dagster skips exactly the groups whose sources a tenant's run skipped; all in the
+    `plumber_dbt` concurrency pool; dbt tests as asset checks), the `pipeline` job and one
     `scheduled_pipeline_<tenant>` schedule per tenant (its `schedule.cron`, in its timezone,
     running only if `schedule.enabled`). An ingest run of a source with an acquisition step
     is a refresh (acquire, then replay the cache) unless the run is tagged
     `plumber/mode=replay`. Pieces with nothing to do are left out: no enabled sources means
-    no ingest assets, a dbt project without models means no dbt assets, no assets means no
-    job (and so no schedules), no tenants means no partitions or schedules.
+    no ingest assets, no model applying to any tenant means no dbt assets, no assets means no
+    job (and so no schedules), no tenants means no partitions, assets or schedules. A tenant
+    run builds only its applicable models (the dbt vars carry its enabled sources); a tenant
+    to which no model applies doesn't run dbt.
     `defs` is the object the code server loads, built from the environment at import.
 Why: orchestration with lineage from Bronze to Gold, partitions per tenant, a UI and a
     schedule (docs/adr/0008-orchestration-dagster.md, docs/adr/0011 per-tenant schedules,
@@ -55,7 +60,12 @@ from plumber.sources.acquire import summary
 from plumber.sources.cache import iso, parse_iso
 from plumber.sources import SourceRegistry, SourceSpec, default_registry
 from plumber.tenants import Tenant, load_tenant, load_tenants
-from plumber.transform import dbt_vars
+from plumber.transform import (
+    applicable_models,
+    dbt_vars,
+    load_manifest,
+    model_requirements,
+)
 
 # Job name. Also the default of `plumber pipeline --job` (cli.py) and the pipelineName used by
 # scripts/smoke/smoke_test.py.
@@ -176,31 +186,81 @@ class PlumberDbtTranslator(DagsterDbtTranslator):
 
 
 def manifest_model_count(manifest_path: Path) -> int:
-    """Number of dbt models in a manifest. Zero for the production project in Phase 0."""
+    """Number of dbt models in a manifest (enabled in the static parse)."""
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     return sum(1 for n in manifest.get("nodes", {}).values() if n.get("resource_type") == "model")
 
 
+def tenant_models(manifest: dict[str, Any], tenants: dict[str, Tenant]) -> dict[str, set[str]]:
+    """Tenant id -> names of the dbt models that apply to it (every required source enabled;
+    docs/adr/0020-model-applicability.md). Generic: no source is known by name here."""
+    requirements = model_requirements(manifest)
+    names = {uid: manifest["nodes"][uid]["name"] for uid in requirements}
+    return {tid: {names[uid] for uid in applicable_models(requirements, t.enabled_sources)}
+            for tid, t in tenants.items()}
+
+
+# Every dbt multi-asset is in this concurrency pool; pipelines/dagster.yaml limits each pool to
+# one step at a time, so a tenant's dbt groups never build into the same schema concurrently.
+DBT_POOL = "plumber_dbt"
+
+
+def dbt_model_groups(
+    manifest: dict[str, Any], tenants: dict[str, Tenant]
+) -> dict[frozenset[str], set[str]]:
+    """Required-source set -> names of the models with exactly those requirements that apply
+    to at least one tenant. One dbt multi-asset per group: it depends only on its own sources'
+    ingest assets, so Dagster skips it exactly when a tenant lacks one of them (a skipped
+    upstream output skips the downstream step), and runs the others (ADR 0020)."""
+    requirements = model_requirements(manifest)
+    used = set().union(*tenant_models(manifest, tenants).values()) if tenants else set()
+    groups: dict[frozenset[str], set[str]] = {}
+    for uid, required in requirements.items():
+        name = manifest["nodes"][uid]["name"]
+        if name in used:
+            groups.setdefault(required, set()).add(name)
+    return groups
+
+
+def dbt_group_name(required: frozenset[str]) -> str:
+    """dbt_models (no source), dbt_models__<source>[__<source>...]."""
+    return "__".join(["dbt_models", *sorted(required)])
+
+
 def dbt_models_asset(
-    project: DbtProject, partitions_def: dg.PartitionsDefinition, load: TenantLoader
+    project: DbtProject, partitions_def: dg.PartitionsDefinition, load: TenantLoader,
+    select: str = "fqn:*", name: str = "dbt_models",
 ) -> dg.AssetsDefinition:
-    """Every dbt model as an asset, partitioned by tenant. Asset keys are dagster-dbt's
-    defaults, [<layer schema>, <model>], e.g. ["gold", "<model>"]."""
+    """The dbt models in `select` as assets, partitioned by tenant. Asset keys are dagster-dbt's
+    defaults, [<layer schema>, <model>], e.g. ["silver", "<model>"]. Every output is optional
+    (dagster-dbt marks model specs skippable)."""
 
     @dbt_assets(
         manifest=project.manifest_path,
         project=project,
         partitions_def=partitions_def,
         dagster_dbt_translator=PlumberDbtTranslator(),
+        select=select,
+        name=name,
+        pool=DBT_POOL,
     )
-    def dbt_models(context: dg.AssetExecutionContext, dbt: DbtCliResource) -> Iterator[Any]:
-        """`dbt build --vars '{"tenant": "<partition>"}'` for the run's tenant: builds and tests
-        the models into <tenant>_silver / <tenant>_gold. Same tenant var as `plumber dbt`
-        (transform.dbt_vars); generate_schema_name turns it into schema names."""
+    def _dbt_models(context: dg.AssetExecutionContext, dbt: DbtCliResource) -> Iterator[Any]:
+        """`dbt build --select <this group> --vars '{"tenant": "<partition>", "plumber_sources":
+        [...]}'` for the run's tenant: dbt enables only the models whose sources the tenant
+        enables, builds and tests them into <tenant>_silver / <tenant>_gold. Same vars as
+        `plumber dbt` (transform.dbt_vars). If none of this group's models applies to the
+        tenant (a run that selected only these assets), dbt is not run."""
         tenant = load(context.partition_key)
+        manifest = load_manifest(project.manifest_path)
+        # This group's models selected in the run (asset keys end with the model name).
+        selected = {key.path[-1] for key in context.selected_asset_keys}
+        if not (tenant_models(manifest, {tenant.id: tenant})[tenant.id] & selected):
+            context.log.info(f"{tenant.id}: no selected dbt model applies to its sources, "
+                             "dbt not run")
+            return
         yield from dbt.cli(["build", "--vars", dbt_vars(tenant)], context=context).stream()
 
-    return dbt_models
+    return _dbt_models
 
 
 # --- Schedules ---------------------------------------------------------------------
@@ -264,9 +324,17 @@ def build_definitions(
     ]
     resources: dict[str, Any] = {}
     project = DbtProject(project_dir=str(dbt_project_dir))
-    if manifest_model_count(project.manifest_path) > 0:
-        assets.append(dbt_models_asset(project, partitions, load))
-        # Injected into dbt_models through its `dbt` parameter; dbt runs as a subprocess.
+    # Only models that apply to some tenant (all their required sources enabled) become
+    # assets, one multi-asset per required-source set; with no tenants, or none whose sources
+    # any model needs, there are none.
+    manifest = load_manifest(project.manifest_path)
+    groups = dbt_model_groups(manifest, tenants)
+    for required in sorted(groups, key=sorted):
+        assets.append(dbt_models_asset(project, partitions, load,
+                                       " ".join(sorted(groups[required])),
+                                       dbt_group_name(required)))
+    if groups:
+        # Injected into each dbt group through its `dbt` parameter; dbt runs as a subprocess.
         resources["dbt"] = DbtCliResource(project_dir=project)
 
     if not assets:

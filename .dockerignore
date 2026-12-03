@@ -38,3 +38,6 @@ docs
 tenants
 # The default private acquisition cache (CACHE_DIR): bind-mounted, never baked in.
 cache
+# The default private reference registers folder (REFERENCE_DIR): bind-mounted read-only,
+# never baked in.
+reference

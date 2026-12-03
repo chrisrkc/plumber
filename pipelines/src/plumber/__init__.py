@@ -6,6 +6,8 @@ What: package marker for `plumber`, the Python package of the pipelines project.
       sources/        the source contract and registry (no source module ships in Phase 0)
       ingest.py       run a tenant's enabled sources into <tenant>_bronze with dlt
       transform.py    run dbt (transform/) for a tenant
+      audit/          audit evidence, impact summaries and reported-vs-rollup comparisons
+                      (library only; docs/contracts/audit.md)
       definitions.py  the Dagster code location (assets, job, schedule)
       orchestrate.py  submit Dagster `pipeline` runs over GraphQL and wait
       cli.py          the `plumber` command

@@ -48,4 +48,8 @@ name: Your tenant name
 #     leagues: [39]
 #     seasons: [2025, 2026]
 #     current_season: 2026
+#   # Private reference registers: <REFERENCE_DIR>/<tenant id>/manifest.yaml plus the CSV
+#   # files it declares (REFERENCE_DIR is set in .env; see reference/README.md and
+#   # docs/contracts/reference.md). Optional limits can only be tightened.
+#   reference: {}
 sources: {}

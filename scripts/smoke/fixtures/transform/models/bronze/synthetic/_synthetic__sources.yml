@@ -15,6 +15,10 @@ sources:
     # Property files can't call project macros; the tenant is validated by
     # generate_schema_name, which runs for every model at parse time.
     schema: "{{ var('tenant') }}_bronze"
+    # Declared only for tenants that enable the source (ADR 0020): a model or test that
+    # reads it for any other tenant fails at parse instead of querying a missing table.
+    config:
+      enabled: "{{ var('plumber_sources') == '*' or 'synthetic' in var('plumber_sources') }}"
     tables:
       - name: items
         identifier: synthetic_items

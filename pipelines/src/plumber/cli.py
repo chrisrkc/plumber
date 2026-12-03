@@ -204,7 +204,7 @@ def _cmd_pipeline(args: argparse.Namespace) -> int:
     if not tenant_ids:
         return 0
     if args.job == PIPELINE_JOB and not has_pipeline_job(defs):
-        print("nothing to run: no source is registered and the dbt project has no models")
+        print("nothing to run: no tenant enables a source and no dbt model applies to a tenant")
         return 0
     runs = run_pipeline(tenant_ids, args.job, timeout_seconds=args.timeout)
 

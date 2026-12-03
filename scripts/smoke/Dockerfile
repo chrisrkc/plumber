@@ -32,7 +32,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 # Unprivileged user for running the test (uid 1000, as in the other Plumber images).
-RUN useradd --create-home --uid 1000 plumber
+# /opt/plumber/reference-work is where the runner mounts the smoke stack's reference volume
+# (read-write for the runner only) to place synthetic register states.
+RUN useradd --create-home --uid 1000 plumber \
+ && mkdir -p /opt/plumber/reference-work \
+ && chown plumber:plumber /opt/plumber/reference-work
 WORKDIR /opt/plumber/smoke
 # Dependencies first, so this layer is cached until pyproject.toml or uv.lock change.
 COPY pyproject.toml uv.lock ./

@@ -1,3 +1,4 @@
+{{ plumber_model(requires_sources=['synthetic']) }}
 -- Fixture only: one Silver row per synthetic observation (rename and cast).
 -- Copied into test images by pipelines/Dockerfile; see ../../bronze/synthetic/_synthetic__sources.yml.
 select
