@@ -28,8 +28,10 @@ football models (`transform/models/silver/football/`: team crosswalk, fixture li
 history, conformed fixtures, played scores, official results; ADR 0021) for tenants with all
 three sources. It also includes participation, roles, measurements, event counts, rollups,
 monitoring and persisted audit evidence, populations, coverage and impact summaries. Synthetic
-checks and private cache-only replay validate the baseline. No Gold models or
-metrics yet; Gold needs its Phase 3 contract.
+checks and private cache-only replay validate the baseline. Phase 3 development adds the
+current retrospective `fct_fixture_outcome` Gold projection and source-gated `football` Cube
+view (contract `docs/contracts/fixture-outcome.md`), plus pure form/price calculations in
+`plumber.modelling`. Predictive releases and immutable assessment publication remain pending.
 
 ## Repo map
 
@@ -39,8 +41,8 @@ metrics yet; Gold needs its Phase 3 contract.
 | `tenants/` | README only. Tenant files live in a private folder (`TENANTS_DIR`). |
 | `reference/` | README only. Reference registers live in a private folder (`REFERENCE_DIR`). |
 | `pipelines/` | Python package `plumber`: tenant config, source contract and registry, provider sources, the local `reference` source, acquisition cache and replay, dlt ingestion, Dagster definitions, audit library (`plumber.audit`, contract `docs/contracts/audit.md`; persisted dbt audits implement the same semantics). |
-| `transform/` | dbt project: Bronze source declarations, source-conformed and conformed football Silver models, shared cleaning and lineage macros; Gold models (none yet). |
-| `semantic/` | Cube config and data model (no cubes or views yet). |
+| `transform/` | dbt project: Bronze declarations, source-conformed and conformed football Silver, shared cleaning/lineage macros and source-qualified Gold outcomes. |
+| `semantic/` | Cube config, private outcome cube and source-gated public football view. |
 | `serving/` | MCP server (Python package `plumber_mcp`). |
 | `infra/` | Postgres bootstrap (databases, roles). |
 | `scripts/smoke/` | Isolated smoke stack (overlay, env, own image) and every synthetic test fixture (`fixtures/`). |

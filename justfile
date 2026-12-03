@@ -175,6 +175,7 @@ dbt tenant *args: env
 smoke: _smoke-owned
     {{ smoke_compose }} down -v --remove-orphans
     {{ smoke_compose }} up -d --build --wait
+    {{ smoke_compose }} exec -T -e NODE_PATH=/cube/node_modules cube-baseline node /tmp/semantic_cases.js
     {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.audit
     {{ smoke_compose }} run --rm --build --no-deps smoke
     {{ smoke_compose }} exec -T dagster-code python -m plumber_fixtures.silver_cases

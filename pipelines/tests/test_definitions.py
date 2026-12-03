@@ -1,7 +1,7 @@
 """The Dagster code location loads for the production baseline and for synthetic fixtures.
 
 What: unit tests for plumber/definitions.py:
-    - Production baseline: the shipped dbt project has Silver models only (no Gold), and
+    - Production baseline: the shipped project has source-qualified Silver and Gold, and
       registered sources and models that no tenant needs add nothing, so with no tenants (or a
       tenant with no sources) the code location loads with no assets, no job, no partitions and
       no schedules. The module-level `defs` (built from the image's empty tenants folder) is that
@@ -50,11 +50,10 @@ def manifest(project_dir: Path) -> Path:
 # --- production baseline ---------------------------------------------------------------
 
 
-def test_production_dbt_project_has_silver_models_and_no_gold():
-    # Phase 2 ships source-conformed Silver models; Gold waits for Phase 3 (ADR 0015's empty
-    # catalogue). Which tenants they apply to is tested in test_model_applicability.py.
+def test_production_dbt_project_has_source_qualified_gold():
+    # Applicability and the empty no-source baseline remain covered independently.
     assert manifest_model_count(manifest(PRODUCTION_TRANSFORM_DIR)) > 0
-    assert list((PRODUCTION_TRANSFORM_DIR / "models" / "gold").glob("**/*.sql")) == []
+    assert {p.stem for p in (PRODUCTION_TRANSFORM_DIR / "models" / "gold").glob("**/*.sql")} == {"fct_fixture_outcome"}
 
 
 def test_module_defs_is_the_empty_baseline():

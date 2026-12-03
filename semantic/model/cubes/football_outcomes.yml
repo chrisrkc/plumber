@@ -1,0 +1,79 @@
+cubes:
+  - name: football_outcomes
+    sql_table: "{COMPILE_CONTEXT.securityContext.tenant}_gold.fct_fixture_outcome"
+    public: false
+    measures:
+      - name: evaluated_fixtures
+        type: count
+        description: Number of current conformed fixture candidates evaluated, including ineligible rows. Retrospective current projection.
+        meta: {unit: fixtures}
+      - name: eligible_fixtures
+        type: count
+        filters:
+          - sql: "{CUBE}.is_eligible"
+        description: Regular-season fixtures with eligible completed regulation play, usable orientation and an eligible played outcome.
+        meta: {unit: fixtures}
+      - name: excluded_fixtures
+        type: count
+        filters:
+          - sql: "not {CUBE}.is_eligible"
+        description: Evaluated fixture candidates excluded by the current outcome definition; inspect eligibility_state for reasons.
+        meta: {unit: fixtures}
+      - name: home_wins
+        type: count
+        filters:
+          - sql: "{CUBE}.outcome = 'home_win'"
+        description: Eligible regulation outcomes won by the home team. Official results and settlement are separate concepts.
+        meta: {unit: fixtures}
+      - name: draws
+        type: count
+        filters:
+          - sql: "{CUBE}.outcome = 'draw'"
+        description: Eligible regulation draws, including observed zero-zero results.
+        meta: {unit: fixtures}
+      - name: away_wins
+        type: count
+        filters:
+          - sql: "{CUBE}.outcome = 'away_win'"
+        description: Eligible regulation outcomes won by the away team.
+        meta: {unit: fixtures}
+      - name: played_goals
+        sql: total_goals
+        type: sum
+        description: Sum of played regulation goals over eligible fixtures only. Held or missing scores contribute no value; no official-result fallback.
+        meta: {unit: goals}
+    dimensions:
+      - name: outcome_key
+        sql: outcome_key
+        type: string
+        primary_key: true
+      - name: fixture_key
+        sql: fixture_key
+        type: string
+      - name: competition_key
+        sql: competition_key
+        type: string
+      - name: season_year
+        sql: season_year
+        type: number
+      - name: home_team_key
+        sql: home_team_key
+        type: string
+      - name: away_team_key
+        sql: away_team_key
+        type: string
+      - name: eligibility_state
+        sql: eligibility_state
+        type: string
+      - name: evidence_id
+        sql: evidence_id
+        type: string
+      - name: analysis_kind
+        sql: analysis_kind
+        type: string
+      - name: definition_version
+        sql: definition_version
+        type: string
+      - name: kickoff
+        sql: kickoff_utc
+        type: time
